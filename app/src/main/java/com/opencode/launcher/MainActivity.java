@@ -158,6 +158,7 @@ public class MainActivity extends AppCompatActivity {
     private MaterialButton splashRetry;
     private Runnable pendingRetry;
     private int retryAttempt = 0;
+    private String toolboxProblemLogged = "";
     private boolean splashDone = false;
     /** Progreso maximo alcanzado en esta pasada (nunca retrocede). */
     private int splashProgressPct = 0;
@@ -971,8 +972,7 @@ public class MainActivity extends AppCompatActivity {
 
         btnStart = findViewById(R.id.btnStart);
         btnOpen = findViewById(R.id.btnOpen);
-        // Hasta saber si hay root no se arranca (evita la via equivocada).
-        btnStart.setEnabled(false);
+        btnStart.setEnabled(true);
         btnOpen.setOnClickListener(v -> enterChatBlocking());
         MaterialButton btnClear = findViewById(R.id.btnClear);
 
@@ -1520,8 +1520,11 @@ public class MainActivity extends AppCompatActivity {
         clearWatchHold();
         setBusy(true);
         if (!LocalRuntime.available(this)) {
+            String msg = T("Runtime local no disponible: faltan binarios en el APK (libopencode2_bin.so)",
+                    "Local runtime not available: binaries missing from the APK (libopencode2_bin.so)");
+            reportToolboxProblem(msg);
             setBusy(false);
-            snack(T("Runtime local no disponible", "Local runtime not available"));
+            snack(msg);
             return;
         }
         // El runtime local necesita leer/escribir archivos del movil: sin el
@@ -3353,6 +3356,26 @@ public class MainActivity extends AppCompatActivity {
 
     /** Root efectivo del movil. */
     /** Sin root: oculta Estabilizar. El boton de descarga lo maneja la guia. */
+    /** Motivo por el que el toolbox no esta listo, o null si ya esta o se esta instalando. */
+    private String toolboxProblem() {
+        if (LocalToolbox.complete(this)) return null;
+        if (ToolboxService.isRunning()) return null;
+        String err = ToolboxService.lastError();
+        if (!err.isEmpty()) return err;
+        if (!LocalRuntime.available(this)) {
+            return T("faltan binarios en el APK (libopencode2_bin.so / assets/toolbox)",
+                    "binaries missing from the APK (libopencode2_bin.so / assets/toolbox)");
+        }
+        return T("las herramientas no estan instaladas y el instalador no esta en marcha",
+                "tools are not installed and the installer is not running");
+    }
+
+    private void reportToolboxProblem(String problem) {
+        if (problem == null || problem.equals(toolboxProblemLogged)) return;
+        toolboxProblemLogged = problem;
+        log((useEn() ? "Toolbox error: " : "Error de herramientas: ") + problem);
+    }
+
     /** Muestra en el estado del servidor el progreso de la instalacion del
      *  toolbox mientras no esta completo, para que no se use el agente sin
      *  herramientas listas. */
@@ -3364,6 +3387,23 @@ public class MainActivity extends AppCompatActivity {
                 if (isFinishing() || isDestroyed()) return;
                 boolean complete = LocalToolbox.complete(MainActivity.this);
                 if (!complete) {
+                    String problem = toolboxProblem();
+                    if (problem != null) {
+                        reportToolboxProblem(problem);
+                        if (splashToolboxHint != null) {
+                            splashToolboxHint.setVisibility(View.VISIBLE);
+                            splashToolboxHint.setText(
+                                    T("No se pudieron instalar las herramientas:\n",
+                                            "Could not install tools:\n") + problem);
+                        }
+                        setSplashStatus(T("Fallo al instalar herramientas",
+                                "Tools install failed"));
+                        if (txtStatus != null)
+                            txtStatus.setText(T("Fallo al instalar herramientas",
+                                    "Tools install failed"));
+                        h.postDelayed(this, 3000);
+                        return;
+                    }
                     if (splashToolboxHint != null) {
                         splashToolboxHint.setVisibility(View.VISIBLE);
                         splashToolboxHint.setText(T(
@@ -3376,6 +3416,7 @@ public class MainActivity extends AppCompatActivity {
                     }
                     h.postDelayed(this, 3000);
                 } else {
+                    toolboxProblemLogged = "";
                     if (splashToolboxHint != null) splashToolboxHint.setVisibility(View.GONE);
                     checkStatus(false);
                     checkForUpdate(false);
@@ -3388,14 +3429,27 @@ public class MainActivity extends AppCompatActivity {
 
     private void checkStatus(boolean verbose) {
         if (!LocalToolbox.complete(this)) {
-            runOnUiThread(() -> {
-                setBusy(false);
-                if (txtStatus != null)
-                    txtStatus.setText(T("Instalando herramientas...", "Installing tools..."));
-                setSplashStatus(T("Instalando herramientas...", "Installing tools..."));
-            });
+            final String problem = toolboxProblem();
+            if (problem != null) {
+                runOnUiThread(() -> {
+                    setBusy(false);
+                    reportToolboxProblem(problem);
+                    if (txtStatus != null)
+                        txtStatus.setText(T("Fallo herramientas: ", "Tools failed: ") + problem);
+                    setSplashStatus(T("Fallo al instalar herramientas",
+                            "Tools install failed"));
+                });
+            } else {
+                runOnUiThread(() -> {
+                    setBusy(false);
+                    if (txtStatus != null)
+                        txtStatus.setText(T("Instalando herramientas...", "Installing tools..."));
+                    setSplashStatus(T("Instalando herramientas...", "Installing tools..."));
+                });
+            }
             return;
         }
+        toolboxProblemLogged = "";
         setBusy(true);
         new Thread(() -> {
             boolean open = isPortOpen();

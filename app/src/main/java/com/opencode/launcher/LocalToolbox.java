@@ -433,7 +433,9 @@ public final class LocalToolbox {
      */
     public static List<String> installBundled(Context ctx, Progress p) throws IOException {
         String[] names = ctx.getAssets().list("toolbox");
-        if (names == null || names.length == 0) return new ArrayList<>();
+        if (names == null || names.length == 0) {
+            throw new IOException("toolbox assets missing from APK (assets/toolbox)");
+        }
         File work = workDir(ctx);
         File debs = new File(work, "debs");
         if (!debs.isDirectory() && !debs.mkdirs()) throw new IOException("no debs dir");

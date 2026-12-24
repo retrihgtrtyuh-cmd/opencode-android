@@ -103,6 +103,10 @@ public class ToolboxService extends Service {
         return running;
     }
 
+    public static String lastError() {
+        return oneLine(lastError);
+    }
+
     /** Estado en texto plano: facil de leer para oc-pkg (sin jq ni sed). */
     public static String installStatus() {
         return "running=" + (running ? 1 : 0) + "\n"
@@ -179,8 +183,11 @@ public class ToolboxService extends Service {
                     LocalToolbox.install(this, wanted, p);
                 }
             } catch (Throwable t) {
-                error = String.valueOf(t.getMessage());
+                error = t.getMessage() == null ? t.toString() : t.getMessage();
                 Log.e(TAG, "fallo instalando herramientas", t);
+            }
+            if (error == null && !LocalToolbox.complete(this)) {
+                error = "toolbox install finished without marker (.opencode-toolbox)";
             }
             final String err = error;
             Log.i(TAG, "instalacion terminada err=" + err);
