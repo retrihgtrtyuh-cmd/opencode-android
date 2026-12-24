@@ -18,8 +18,65 @@ jobs:
       - uses: android-actions/setup-android@v4
       - name: Ensure gradlew is executable
         run: chmod +x gradlew
+      - name: Restore bundled runtime and toolbox from upstream release
+        run: |
+          set -euo pipefail
+          curl -fL --retry 3 --retry-delay 2 -o /tmp/upstream-release.apk \
+            https://github.com/Dajeovv/opencode-android/releases/download/v5.0.4/OpenCodeAndroid-v5.0.4.apk
+          python3 - <<'PY'
+          import os
+          import zipfile
+
+          src = "/tmp/upstream-release.apk"
+          prefix = "assets/toolbox/"
+          lib = "lib/arm64-v8a/libopencode2_bin.so"
+          lib_dst = os.path.join("app/src/main/jniLibs/arm64-v8a", os.path.basename(lib))
+          tb_dst = os.path.join("app/src/main", prefix)
+          os.makedirs(os.path.dirname(lib_dst), exist_ok=True)
+          os.makedirs(tb_dst, exist_ok=True)
+
+          extracted = 0
+          with zipfile.ZipFile(src) as z:
+              names = set(z.namelist())
+              if lib not in names:
+                  raise SystemExit("missing in upstream APK: " + lib)
+              with open(lib_dst, "wb") as out:
+                  out.write(z.read(lib))
+              print("extracted", lib, os.path.getsize(lib_dst), "bytes")
+              for name in sorted(names):
+                  if not name.startswith(prefix) or name.endswith("/"):
+                      continue
+                  rel = name[len(prefix):]
+                  dst = os.path.join(tb_dst, rel)
+                  os.makedirs(os.path.dirname(dst), exist_ok=True)
+                  with open(dst, "wb") as out:
+                      out.write(z.read(name))
+                  extracted += 1
+          if extracted == 0:
+              raise SystemExit("missing in upstream APK: " + prefix)
+          print("extracted toolbox files:", extracted)
+          PY
+          test -s app/src/main/jniLibs/arm64-v8a/libopencode2_bin.so
+          test -s app/src/main/assets/toolbox/bootstrap.txt
       - name: Build debug APK
         run: ./gradlew :app:assembleDebug --no-daemon
+      - name: Verify bundled runtime and toolbox in APK
+        run: |
+          python3 - <<'PY'
+          import zipfile
+
+          apk = "app/build/outputs/apk/debug/app-debug.apk"
+          with zipfile.ZipFile(apk) as z:
+              names = set(z.namelist())
+              lib = "lib/arm64-v8a/libopencode2_bin.so"
+              if lib not in names:
+                  raise SystemExit("missing in debug APK: " + lib)
+              toolbox = [n for n in names if n.startswith("assets/toolbox/")]
+              if not toolbox:
+                  raise SystemExit("missing in debug APK: assets/toolbox/*")
+              print("verified", lib, z.getinfo(lib).file_size, "bytes")
+              print("verified assets/toolbox entries:", len(toolbox))
+          PY
       - name: Upload debug APK
         uses: actions/upload-artifact@v4
         with:
