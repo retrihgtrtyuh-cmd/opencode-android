@@ -27,6 +27,20 @@
  *    Aqui se intercepta el clic, se lee el blob y se pasa al launcher por el
  *    puente ocDownload, que lo escribe en Descargas/opencode.
  */
+/* 4) Polyfill de URL.canParse para WebViews antiguos (p. ej. HarmonyOS 4.3). */
+(function () {
+  try {
+    if (typeof URL === "function" && typeof URL.canParse !== "function") {
+      URL.canParse = function (url, base) {
+        try {
+          return base === undefined ? !!new URL(url) : !!new URL(url, base);
+        } catch (e) {
+          return false;
+        }
+      };
+    }
+  } catch (e) {}
+})();
 (function () {
   /*
    * 0) El shell del agente y del terminal es fijo: el trampolin nativo del
