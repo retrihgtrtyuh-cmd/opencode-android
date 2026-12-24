@@ -41,6 +41,98 @@
     }
   } catch (e) {}
 })();
+/* 5) Polyfill de AbortSignal.any para WebViews antiguos (p. ej. HarmonyOS 4.3). */
+(function () {
+  try {
+    if (typeof AbortSignal !== "function" ||
+        typeof AbortController !== "function" ||
+        typeof AbortSignal.any === "function") {
+      return;
+    }
+
+    var fallbackReason = function () {
+      try {
+        return new DOMException("Aborted", "AbortError");
+      } catch (e) {
+        var err = new Error("Aborted");
+        err.name = "AbortError";
+        return err;
+      }
+    };
+
+    var reasonOf = function (signal) {
+      try {
+        if (signal && signal.reason !== undefined) return signal.reason;
+      } catch (e) {}
+      return fallbackReason();
+    };
+
+    AbortSignal.any = function (signals) {
+      if (signals === undefined || signals === null) {
+        throw new TypeError("AbortSignal.any: signals is not iterable");
+      }
+      var list = [];
+      if (typeof Symbol !== "undefined" &&
+          typeof signals[Symbol.iterator] === "function") {
+        var iter = signals[Symbol.iterator]();
+        for (var step = iter.next(); !step.done; step = iter.next()) {
+          list.push(step.value);
+        }
+      } else if (typeof signals.length === "number") {
+        for (var i = 0; i < signals.length; i++) list.push(signals[i]);
+      } else {
+        throw new TypeError("AbortSignal.any: signals is not iterable");
+      }
+
+      var controller = new AbortController();
+      var result = controller.signal;
+      var entries = [];
+      var cleanup = function () {
+        for (var j = 0; j < entries.length; j++) {
+          try {
+            entries[j].signal.removeEventListener("abort", entries[j].listener);
+          } catch (e) {}
+        }
+        entries = [];
+      };
+      var abort = function (reason) {
+        if (result.aborted) return;
+        cleanup();
+        controller.abort(reason);
+      };
+
+      for (var k = 0; k < list.length; k++) {
+        var src = list[k];
+        if (!src || typeof src.addEventListener !== "function" ||
+            typeof src.removeEventListener !== "function") {
+          throw new TypeError("AbortSignal.any: invalid signal");
+        }
+        if (src.aborted) {
+          abort(reasonOf(src));
+          return result;
+        }
+      }
+
+      try {
+        for (var n = 0; n < list.length; n++) {
+          (function (source) {
+            var listener = function () {
+              abort(reasonOf(source));
+            };
+            source.addEventListener("abort", listener);
+            entries.push({ signal: source, listener: listener });
+            if (source.aborted) listener();
+          })(list[n]);
+          if (result.aborted) break;
+        }
+      } catch (e) {
+        cleanup();
+        throw e;
+      }
+      return result;
+    };
+  } catch (e) {}
+})();
 (function () {
   /*
    * 0) El shell del agente y del terminal es fijo: el trampolin nativo del
