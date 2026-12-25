@@ -56,6 +56,8 @@ import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsCompat;
 import androidx.core.view.WindowInsetsControllerCompat;
+import androidx.webkit.WebViewCompat;
+import androidx.webkit.WebViewFeature;
 
 import com.google.android.material.bottomsheet.BottomSheetDialog;
 import com.google.android.material.button.MaterialButton;
@@ -543,6 +545,13 @@ public class MainActivity extends AppCompatActivity {
         if ((getApplicationInfo().flags & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0) {
             WebView.setWebContentsDebuggingEnabled(true);
         }
+        // v2: el shim se inyecta tambien al inicio de cada documento (antes
+        // de que corra el bundle de la app). Asi funciona aunque el HTML no
+        // pase por shouldInterceptRequest (cache, service worker viejo o
+        // fallo al pedir el HTML) y en cualquier frame.
+        if (BuildConfig.V2) {
+            installV2DocumentStartScript();
+        }
         web.setWebViewClient(new WebViewClient() {
             /**
              * La SPA carga su bundle al final del body. Para que el cache de
@@ -635,6 +644,9 @@ public class MainActivity extends AppCompatActivity {
                     // El token de la URL se conserva con el shim: se instala
                     // aqui para que la pagina ya lo tenga antes de navegar.
                     installV2TokenShim();
+                    // Respaldo por si el WebView no soporta document-start:
+                    // se reintenta el shim completo en cuanto arranca la carga.
+                    injectV2RuntimeShim(view, "onPageStarted");
                     if (url != null && url.startsWith(URL)
                             && !url.contains("auth_token=")) {
                         // Red de seguridad: la UI borra el token de la URL y
@@ -668,6 +680,7 @@ public class MainActivity extends AppCompatActivity {
                         bridgeNotifications();
                         shimMenuSelect();
                         shimTerminalMobile();
+                        verifyV2RuntimeShim(url);
                     }
                     return;
                 }
@@ -2902,6 +2915,73 @@ public class MainActivity extends AppCompatActivity {
                 value -> Log.d("OpenCode", "v2-sw: " + value));
     }
 
+    /** Inyecta el shim completo al inicio de cada documento, antes de que el
+     *  HTML ejecute su bundle. No depende de shouldInterceptRequest, de la
+     *  cache HTTP ni del service worker. */
+    private void installV2DocumentStartScript() {
+        String js = v2Shim();
+        if (js == null || js.isEmpty()) {
+            Log.w("OpenCode", "v2-docstart: oc-v2.js vacio");
+            return;
+        }
+        try {
+            if (!WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+                Log.d("OpenCode", "v2-docstart: no soportado por este WebView");
+                return;
+            }
+            java.util.Set<String> rules = new java.util.HashSet<>();
+            rules.add("http://127.0.0.1:" + PORT);
+            rules.add("http://localhost:" + PORT);
+            WebViewCompat.addDocumentStartJavaScript(web, js, rules);
+            Log.d("OpenCode", "v2-docstart: instalado (" + js.length()
+                    + " bytes) para " + rules);
+        } catch (Throwable t) {
+            Log.w("OpenCode", "v2-docstart fallo: " + t);
+        }
+    }
+
+    /** Respaldo: evalua el shim en la carga actual (idempotente via
+     *  window.__ocV2ShimLoaded). */
+    private void injectV2RuntimeShim(WebView view, String where) {
+        String js = v2Shim();
+        if (js == null || js.isEmpty()) return;
+        try {
+            view.evaluateJavascript(js, value ->
+                    Log.d("OpenCode", "v2-shim-js(" + where + "): " + value));
+        } catch (Throwable t) {
+            Log.w("OpenCode", "v2-shim-js(" + where + ") fallo: " + t);
+        }
+    }
+
+    /** Comprueba que el shim corrio y que los polyfills existen de verdad en
+     *  la pagina. Si faltan, los inyecta y lo deja en el Registro. */
+    private void verifyV2RuntimeShim(String url) {
+        try {
+            String probe = "(function(){try{"
+                    + "var i=window.__ocV2ShimInfo||null;"
+                    + "var any=(typeof AbortSignal!=='undefined'&&typeof AbortSignal.any==='function');"
+                    + "var to=(typeof AbortSignal!=='undefined'&&typeof AbortSignal.timeout==='function');"
+                    + "var cp=(typeof URL!=='undefined'&&typeof URL.canParse==='function');"
+                    + "var out=(i?'ran':'no-marker')+' any='+(any?1:0)+' timeout='+(to?1:0)+' canParse='+(cp?1:0);"
+                    + "try{if(ocConfig&&ocConfig.debug)ocConfig.debug('v2-shim-check '+out);}catch(e){}"
+                    + "return out;}catch(e){return 'ERR:'+e;}})()";
+            web.evaluateJavascript(probe, value -> {
+                Log.d("OpenCode", "v2-shim-check(" + url + "): " + value);
+                boolean missing = value == null
+                        || !value.contains("ran")
+                        || !value.contains("any=1");
+                if (missing) {
+                    Log.w("OpenCode", "v2-shim-check: faltaba shim en " + url + ": " + value);
+                    injectV2RuntimeShim(web, "verify-fallback");
+                    log("Aviso: shim v2 no estaba activo al cargar " + url
+                            + " (" + value + "); se reinjecto.");
+                }
+            });
+        } catch (Throwable t) {
+            Log.w("OpenCode", "v2-shim-check fallo: " + t);
+        }
+    }
+
     /** Contenido de assets/oc-v2.js (shim de la UI v2). */
     private String v2ShimCache = null;
 
@@ -2917,13 +2997,21 @@ public class MainActivity extends AppCompatActivity {
     }
 
     /** Anade el shim de v2 al HTML. Va en el <head> para que corra antes que
-     *  el bundle de la app (que va al final del body). */
+     *  el bundle de la app. La URL lleva version para que la cache del
+     *  WebView no sirva un /oc-v2.js antiguo. */
     private String injectV2Shim(String html) {
-        String tag = "<script src=\"/oc-v2.js\"></script>";
-        int head = html.indexOf("<head>");
-        if (head >= 0) {
-            int at = head + "<head>".length();
-            return html.substring(0, at) + tag + html.substring(at);
+        String shim = v2Shim();
+        String tag = "<script src=\"/oc-v2.js?v=" + shim.length() + "-"
+                + Integer.toHexString(shim.hashCode()) + "\"></script>";
+        java.util.regex.Matcher m = java.util.regex.Pattern.compile(
+                "<head(?:\\s[^>]*)?>", java.util.regex.Pattern.CASE_INSENSITIVE).matcher(html);
+        if (m.find()) {
+            return html.substring(0, m.end()) + tag + html.substring(m.end());
+        }
+        m = java.util.regex.Pattern.compile(
+                "<html(?:\\s[^>]*)?>", java.util.regex.Pattern.CASE_INSENSITIVE).matcher(html);
+        if (m.find()) {
+            return html.substring(0, m.end()) + tag + html.substring(m.end());
         }
         return tag + html;
     }
@@ -5909,6 +5997,10 @@ private void refreshAppUpdateBtn() {
     }
 
     private void log(String m) {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            new Handler(Looper.getMainLooper()).post(() -> log(m));
+            return;
+        }
         txtLog.append("\n" + m + "\n");
     }
 

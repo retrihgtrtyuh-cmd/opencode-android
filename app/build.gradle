@@ -88,4 +88,7 @@ dependencies {
     // Descompresion xz en Java: Android no trae el binario xz y el tar de
     // Toybox lo necesita para los .deb de Termux.
     implementation 'org.tukaani:xz:1.10'
+    // Inyeccion del shim v2 al inicio de cada documento (document-start) y
+    // comprobacion de caracteristicas del WebView.
+    implementation 'androidx.webkit:webkit:1.12.1'
 }

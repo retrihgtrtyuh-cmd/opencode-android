@@ -26,116 +26,327 @@
  *    fichero se pierde en silencio y el usuario no puede guardarlo nunca.
  *    Aqui se intercepta el clic, se lee el blob y se pasa al launcher por el
  *    puente ocDownload, que lo escribe en Descargas/opencode.
+ *
+ * 4) Polyfills para WebViews antiguos (p. ej. HarmonyOS 4.3): URL.canParse,
+ *    AbortSignal.any/timeout, Promise.withResolvers, Map/Object.groupBy y
+ *    Array.prototype.toSorted/toReversed/toSpliced/with. El launcher lo
+ *    inyecta tambien al inicio del documento (WebViewCompat), antes de que
+ *    corra cualquier script de la pagina, para que no dependa de que el HTML
+ *    pase por shouldInterceptRequest ni de la cache/service worker.
  */
-/* 4) Polyfill de URL.canParse para WebViews antiguos (p. ej. HarmonyOS 4.3). */
 (function () {
+  var G = (typeof globalThis !== "undefined" && globalThis) ||
+          (typeof self !== "undefined" && self) ||
+          (typeof window !== "undefined" && window) ||
+          this;
+  if (!G || G.__ocV2ShimLoaded) return;
+  G.__ocV2ShimLoaded = true;
+
+  var defineFn = function (obj, name, fn) {
+    if (!obj || typeof obj[name] === "function") return;
+    try {
+      Object.defineProperty(obj, name, {
+        value: fn,
+        configurable: true,
+        writable: true,
+      });
+    } catch (e) {
+      try { obj[name] = fn; } catch (e2) {}
+    }
+    if (typeof obj[name] !== "function") {
+      try { obj[name] = fn; } catch (e3) {}
+    }
+  };
+
+  var makeError = function (message, name) {
+    try {
+      return new DOMException(message, name);
+    } catch (e) {
+      var err = new Error(message);
+      err.name = name;
+      return err;
+    }
+  };
+
+  /* URL.canParse */
   try {
-    if (typeof URL === "function" && typeof URL.canParse !== "function") {
-      URL.canParse = function (url, base) {
+    var U = G.URL || (typeof URL !== "undefined" ? URL : null);
+    if (U) {
+      defineFn(U, "canParse", function (url, base) {
         try {
-          return base === undefined ? !!new URL(url) : !!new URL(url, base);
+          return base === undefined ? !!new U(url) : !!new U(url, base);
         } catch (e) {
           return false;
         }
-      };
+      });
     }
   } catch (e) {}
-})();
-/* 5) Polyfill de AbortSignal.any para WebViews antiguos (p. ej. HarmonyOS 4.3). */
-(function () {
+
+  /* AbortSignal.any / AbortSignal.timeout */
   try {
-    if (typeof AbortSignal !== "function" ||
-        typeof AbortController !== "function" ||
-        typeof AbortSignal.any === "function") {
-      return;
-    }
+    var AS = G.AbortSignal || (typeof AbortSignal !== "undefined" ? AbortSignal : null);
+    var AC = G.AbortController || (typeof AbortController !== "undefined" ? AbortController : null);
 
-    var fallbackReason = function () {
-      try {
-        return new DOMException("Aborted", "AbortError");
-      } catch (e) {
-        var err = new Error("Aborted");
-        err.name = "AbortError";
-        return err;
+    var makeController = function () {
+      if (typeof AC === "function") {
+        try { return new AC(); } catch (e) {}
       }
+      var listeners = [];
+      var signal = {
+        aborted: false,
+        reason: undefined,
+        addEventListener: function (type, fn) {
+          if (type !== "abort" || typeof fn !== "function") return;
+          listeners.push(fn);
+        },
+        removeEventListener: function (type, fn) {
+          if (type !== "abort") return;
+          for (var i = listeners.length - 1; i >= 0; i--) {
+            if (listeners[i] === fn) listeners.splice(i, 1);
+          }
+        },
+        throwIfAborted: function () {
+          if (signal.aborted) throw signal.reason;
+        },
+      };
+      return {
+        signal: signal,
+        abort: function (reason) {
+          if (signal.aborted) return;
+          signal.aborted = true;
+          signal.reason = reason === undefined
+            ? makeError("Aborted", "AbortError") : reason;
+          var copy = listeners.slice();
+          listeners.length = 0;
+          for (var i = 0; i < copy.length; i++) {
+            try { copy[i].call(signal, { type: "abort", target: signal }); } catch (e) {}
+          }
+        },
+      };
     };
 
-    var reasonOf = function (signal) {
-      try {
-        if (signal && signal.reason !== undefined) return signal.reason;
-      } catch (e) {}
-      return fallbackReason();
-    };
-
-    AbortSignal.any = function (signals) {
-      if (signals === undefined || signals === null) {
-        throw new TypeError("AbortSignal.any: signals is not iterable");
-      }
-      var list = [];
-      if (typeof Symbol !== "undefined" &&
-          typeof signals[Symbol.iterator] === "function") {
-        var iter = signals[Symbol.iterator]();
-        for (var step = iter.next(); !step.done; step = iter.next()) {
-          list.push(step.value);
+    if (AS) {
+      defineFn(AS, "any", function (signals) {
+        if (signals === undefined || signals === null) {
+          throw new TypeError("AbortSignal.any: signals is not iterable");
         }
-      } else if (typeof signals.length === "number") {
-        for (var i = 0; i < signals.length; i++) list.push(signals[i]);
-      } else {
-        throw new TypeError("AbortSignal.any: signals is not iterable");
-      }
+        var list = [];
+        if (typeof Symbol !== "undefined" &&
+            typeof signals[Symbol.iterator] === "function") {
+          var iter = signals[Symbol.iterator]();
+          for (var step = iter.next(); !step.done; step = iter.next()) {
+            list.push(step.value);
+          }
+        } else if (typeof signals.length === "number") {
+          for (var i = 0; i < signals.length; i++) list.push(signals[i]);
+        } else {
+          throw new TypeError("AbortSignal.any: signals is not iterable");
+        }
 
-      var controller = new AbortController();
-      var result = controller.signal;
-      var entries = [];
-      var cleanup = function () {
-        for (var j = 0; j < entries.length; j++) {
+        var controller = makeController();
+        var result = controller.signal;
+        var entries = [];
+        var cleanup = function () {
+          for (var j = 0; j < entries.length; j++) {
+            try {
+              entries[j].signal.removeEventListener("abort", entries[j].listener);
+            } catch (e) {}
+          }
+          entries = [];
+        };
+        var reasonOf = function (signal) {
           try {
-            entries[j].signal.removeEventListener("abort", entries[j].listener);
+            if (signal && signal.reason !== undefined) return signal.reason;
           } catch (e) {}
-        }
-        entries = [];
-      };
-      var abort = function (reason) {
-        if (result.aborted) return;
-        cleanup();
-        controller.abort(reason);
-      };
+          return makeError("Aborted", "AbortError");
+        };
+        var abort = function (reason) {
+          if (result.aborted) return;
+          cleanup();
+          controller.abort(reason);
+        };
 
-      for (var k = 0; k < list.length; k++) {
-        var src = list[k];
-        if (!src || typeof src.addEventListener !== "function" ||
-            typeof src.removeEventListener !== "function") {
-          throw new TypeError("AbortSignal.any: invalid signal");
+        for (var k = 0; k < list.length; k++) {
+          var src = list[k];
+          if (!src || typeof src.addEventListener !== "function" ||
+              typeof src.removeEventListener !== "function") {
+            throw new TypeError("AbortSignal.any: invalid signal");
+          }
+          if (src.aborted) {
+            abort(reasonOf(src));
+            return result;
+          }
         }
-        if (src.aborted) {
-          abort(reasonOf(src));
-          return result;
-        }
-      }
 
-      try {
-        for (var n = 0; n < list.length; n++) {
-          (function (source) {
-            var listener = function () {
-              abort(reasonOf(source));
-            };
-            source.addEventListener("abort", listener);
-            entries.push({ signal: source, listener: listener });
-            if (source.aborted) listener();
-          })(list[n]);
-          if (result.aborted) break;
+        try {
+          for (var n = 0; n < list.length; n++) {
+            (function (source) {
+              var listener = function () {
+                abort(reasonOf(source));
+              };
+              source.addEventListener("abort", listener);
+              entries.push({ signal: source, listener: listener });
+              if (source.aborted) listener();
+            })(list[n]);
+            if (result.aborted) break;
+          }
+        } catch (e) {
+          cleanup();
+          throw e;
         }
-      } catch (e) {
-        cleanup();
-        throw e;
+        return result;
+      });
+
+      if (typeof setTimeout === "function") {
+        defineFn(AS, "timeout", function (ms) {
+          var controller = makeController();
+          var timer = setTimeout(function () {
+            controller.abort(makeError("The operation timed out.", "TimeoutError"));
+          }, ms);
+          try {
+            controller.signal.addEventListener("abort", function () {
+              try { clearTimeout(timer); } catch (e) {}
+            });
+          } catch (e) {}
+          return controller.signal;
+        });
       }
-      return result;
-    };
+    }
   } catch (e) {}
-})();
-(function () {
-  /*
-   * 0) El shell del agente y del terminal es fijo: el trampolin nativo del
+
+  /* Promise.withResolvers */
+  try {
+    var P = G.Promise;
+    if (P) {
+      defineFn(P, "withResolvers", function () {
+        var resolve, reject;
+        var promise = new P(function (res, rej) {
+          resolve = res;
+          reject = rej;
+        });
+        return { promise: promise, resolve: resolve, reject: reject };
+      });
+    }
+  } catch (e) {}
+
+  /* Map.groupBy / Object.groupBy */
+  try {
+    var M = G.Map;
+    if (M && typeof Symbol !== "undefined") {
+      defineFn(M, "groupBy", function (items, callback, thisArg) {
+        if (items === undefined || items === null) {
+          throw new TypeError("Map.groupBy: items is not iterable");
+        }
+        var out = new M();
+        var i = 0;
+        var iter = items[Symbol.iterator]();
+        for (var step = iter.next(); !step.done; step = iter.next(), i++) {
+          var item = step.value;
+          var key = callback.call(thisArg, item, i);
+          var bucket = out.get(key);
+          if (!bucket) {
+            bucket = [];
+            out.set(key, bucket);
+          }
+          bucket.push(item);
+        }
+        return out;
+      });
+    }
+  } catch (e) {}
+
+  try {
+    var O = G.Object;
+    if (O && typeof Symbol !== "undefined") {
+      defineFn(O, "groupBy", function (items, callback, thisArg) {
+        if (items === undefined || items === null) {
+          throw new TypeError("Object.groupBy: items is not iterable");
+        }
+        var out = {};
+        var i = 0;
+        var iter = items[Symbol.iterator]();
+        for (var step = iter.next(); !step.done; step = iter.next(), i++) {
+          var item = step.value;
+          var key = String(callback.call(thisArg, item, i));
+          if (O.prototype.hasOwnProperty.call(out, key)) {
+            out[key].push(item);
+          } else {
+            try {
+              O.defineProperty(out, key, {
+                value: [item], enumerable: true, configurable: true, writable: true,
+              });
+            } catch (e) {
+              out[key] = [item];
+            }
+          }
+        }
+        return out;
+      });
+    }
+  } catch (e) {}
+
+  /* Array.prototype.toSorted / toReversed / toSpliced / with */
+  try {
+    var AP = G.Array && G.Array.prototype;
+    if (AP) {
+      defineFn(AP, "toSorted", function (compareFn) {
+        var copy = AP.slice.call(this);
+        return copy.sort(compareFn);
+      });
+      defineFn(AP, "toReversed", function () {
+        var copy = AP.slice.call(this);
+        return copy.reverse();
+      });
+      defineFn(AP, "toSpliced", function () {
+        var copy = AP.slice.call(this);
+        var args = AP.slice.call(arguments);
+        copy.splice.apply(copy, args);
+        return copy;
+      });
+      defineFn(AP, "with", function (index, value) {
+        var len = this.length >>> 0;
+        var i = Number(index);
+        if (i < 0) i = len + i;
+        if (i < 0 || i >= len) throw new RangeError("Invalid index");
+        var copy = AP.slice.call(this);
+        copy[i] = value;
+        return copy;
+      });
+    }
+  } catch (e) {}
+
+  /* Marca de diagnostico: se puede leer desde Java (evaluateJavascript) y
+     queda en Logcat via ocConfig.debug. */
+  try {
+    var info = {
+      ran: true,
+      at: Date.now(),
+      href: String(G.location && G.location.href || ""),
+      origin: String(G.location && G.location.origin || ""),
+      abortAny: !!(G.AbortSignal && typeof G.AbortSignal.any === "function"),
+      abortTimeout: !!(G.AbortSignal && typeof G.AbortSignal.timeout === "function"),
+      urlCanParse: !!(G.URL && typeof G.URL.canParse === "function"),
+      withResolvers: !!(G.Promise && typeof G.Promise.withResolvers === "function"),
+      mapGroupBy: !!(G.Map && typeof G.Map.groupBy === "function"),
+      toSorted: !!(G.Array && G.Array.prototype &&
+                  typeof G.Array.prototype.toSorted === "function"),
+    };
+    G.__ocV2ShimInfo = info;
+    try {
+      if (G.console && G.console.log) G.console.log("[oc-v2] shim", info);
+    } catch (e) {}
+    try {
+      if (G.ocConfig && typeof G.ocConfig.debug === "function") {
+        G.ocConfig.debug("v2-shim: ran at " + info.href +
+          " any=" + info.abortAny + " timeout=" + info.abortTimeout +
+          " canParse=" + info.urlCanParse +
+          " withResolvers=" + info.withResolvers +
+          " mapGroupBy=" + info.mapGroupBy + " toSorted=" + info.toSorted);
+      }
+    } catch (e) {}
+  } catch (e) {}
+
+  /* 0) El shell del agente y del terminal es fijo: el trampolin nativo del
    *    APK (libocshell.so). Si se cambia a "sh", el agente pierde el
    *    resolvedor de comandos y todo va mucho mas lento; ademas opencode
    *    --version deja de funcionar. La UI v2 ofrece ese ajuste en
@@ -191,38 +402,61 @@
     }
   } catch (e) { /* sin bloqueo de fetch */ }
 
-  try {
-    var shellStyle = document.createElement("style");
-    shellStyle.textContent =
-      '[data-component="settings-row"]:has([data-action="settings-shell"])' +
-      "{display:none!important}";
-    (document.head || document.documentElement).appendChild(shellStyle);
-
-    var hasSelector = false;
+  /* El DOM puede no existir todavia cuando el shim corre al inicio del
+     documento (document-start). Se espera a DOMContentLoaded en ese caso. */
+  var whenDomReady = function (fn) {
     try {
-      hasSelector = !!(window.CSS && CSS.supports && CSS.supports("selector(:has(*))"));
-    } catch (e) {}
-    if (!hasSelector) {
-      /* WebView antiguo sin :has(): se oculta la fila en cuanto aparece. */
-      var hideShellRow = function () {
-        var el = document.querySelector('[data-action="settings-shell"]');
-        if (!el) return false;
-        var row = el.closest ? el.closest('[data-component="settings-row"]') : null;
-        if (row) row.style.setProperty("display", "none", "important");
-        return true;
-      };
-      if (!hideShellRow()) {
-        var shellObs = new MutationObserver(function () {
-          if (hideShellRow()) shellObs.disconnect();
-        });
-        shellObs.observe(document.documentElement, { childList: true, subtree: true });
+      if (document.documentElement && document.head) {
+        fn();
+        return;
       }
-    }
-  } catch (e) { /* sin ocultar la fila */ }
+      if (document.readyState === "loading") {
+        var done = false;
+        document.addEventListener("DOMContentLoaded", function () {
+          if (done) return;
+          done = true;
+          try { fn(); } catch (e) {}
+        }, false);
+        return;
+      }
+      fn();
+    } catch (e) {}
+  };
+
+  whenDomReady(function () {
+    try {
+      var shellStyle = document.createElement("style");
+      shellStyle.textContent =
+        '[data-component="settings-row"]:has([data-action="settings-shell"])' +
+        "{display:none!important}";
+      (document.head || document.documentElement).appendChild(shellStyle);
+
+      var hasSelector = false;
+      try {
+        hasSelector = !!(window.CSS && CSS.supports && CSS.supports("selector(:has(*))"));
+      } catch (e) {}
+      if (!hasSelector) {
+        /* WebView antiguo sin :has(): se oculta la fila en cuanto aparece. */
+        var hideShellRow = function () {
+          var el = document.querySelector('[data-action="settings-shell"]');
+          if (!el) return false;
+          var row = el.closest ? el.closest('[data-component="settings-row"]') : null;
+          if (row) row.style.setProperty("display", "none", "important");
+          return true;
+        };
+        if (!hideShellRow()) {
+          var shellObs = new MutationObserver(function () {
+            if (hideShellRow()) shellObs.disconnect();
+          });
+          shellObs.observe(document.documentElement, { childList: true, subtree: true });
+        }
+      }
+    } catch (e) { /* sin ocultar la fila */ }
+  });
 
   try {
     /* 3) descargas: el <a download> con blob: se resuelve aqui */
-    if (!window.__ocDownloadShim && window.ocDownload) {
+    if (!window.__ocDownloadShim) {
       window.__ocDownloadShim = 1;
 
       var toBase64 = function (blob) {
@@ -254,7 +488,9 @@
             if (comma < 0) return;
             if (href.length > MAX) return;
             try {
-              window.ocDownload.save(name, href.substring(comma + 1), "");
+              if (window.ocDownload && window.ocDownload.save) {
+                window.ocDownload.save(name, href.substring(comma + 1), "");
+              }
             } catch (e) { /* puente no disponible */ }
             return;
           }
@@ -265,7 +501,9 @@
               if (blob && blob.size > MAX) return;
               return toBase64(blob).then(function (b64) {
                 try {
-                  window.ocDownload.save(name, b64, blob.type || "");
+                  if (window.ocDownload && window.ocDownload.save) {
+                    window.ocDownload.save(name, b64, blob.type || "");
+                  }
                 } catch (e) { /* puente no disponible */ }
               });
             })
