@@ -9,6 +9,10 @@ adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Built-in **RouterAI** provider (`https://routerai.ru/api/v1`, OpenAI-compatible):
+  it appears in the normal provider connect flow with the standard API key form
+  and its model list. The catalog is bundled as `assets/models-routerai.catalog`
+  and passed to the runtime through `OPENCODE_MODELS_PATH`.
 - Community health files: CONTRIBUTING, CODE_OF_CONDUCT, SECURITY and AUTHORSHIP.
 - GitHub templates (issue forms, PR template, Dependabot) and a CI workflow that builds the debug APK.
 

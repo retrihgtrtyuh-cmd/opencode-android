@@ -306,8 +306,12 @@ public final class LocalRuntime {
             Log.w(TAG, "falta libocshell.so en nativeLibraryDir; se usa /system/bin/sh");
         }
         NativeRuntimeConfig.write(nativeConfigDir, agentShell.getAbsolutePath());
+        File modelsCatalog = BuiltinModelsCatalog.install(app, nativeConfigDir);
         Map<String, String> env = buildNativeEnv(app, home, tmp, nd, proxyPort);
         env.put("OPENCODE_CONFIG_DIR", nativeConfigDir.getAbsolutePath());
+        // RouterAI como proveedor integrado (catalogo models.dev + RouterAI).
+        env.put("OPENCODE_MODELS_PATH", modelsCatalog.getAbsolutePath());
+        env.put("OPENCODE_DISABLE_MODELS_FETCH", "1");
         // Las funciones que lanzan los ELF del prefijo con linker64 tambien
         // valen para bash/sh no interactivos que arranque el agente.
         File nativeEnv = new File(binDir, CommandResolver.NATIVE_ENV_NAME);
@@ -392,7 +396,13 @@ public final class LocalRuntime {
         copyIfNeeded(new File(nd, "libgcc_s.so"), new File(lib, "libgcc_s.so.1"));
 
         startedWithToolbox = LocalToolbox.installed(app);
+        File catalogDir = new File(home, ".config/opencode-android");
+        mkdirs(catalogDir);
+        File modelsCatalog = BuiltinModelsCatalog.install(app, catalogDir);
         Map<String, String> env = buildEnv(app, home, tmp, etc, lib, nd, loader, prootTmp);
+        // RouterAI como proveedor integrado (catalogo models.dev + RouterAI).
+        env.put("OPENCODE_MODELS_PATH", modelsCatalog.getAbsolutePath());
+        env.put("OPENCODE_DISABLE_MODELS_FETCH", "1");
         List<String> cmd = prootCmd(app, home, tmp, etc, musl, proot, env);
         cmd.add(bin.getAbsolutePath());
         cmd.add("serve");
