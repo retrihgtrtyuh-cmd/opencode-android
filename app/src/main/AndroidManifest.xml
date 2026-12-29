@@ -27,6 +27,10 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <!-- Modo Termux: arrancar el servidor existente en proot mediante
+         RUN_COMMAND sin abrir Termux a mano. El permiso lo concede el
+         usuario en Ajustes > Apps > OpenCode > Permisos. -->
+    <uses-permission android:name="com.termux.permission.RUN_COMMAND" />
 
     <!-- Android 11+ no deja ver otros paquetes sin declararlos: hacen falta
          para detectar y abrir el gestor de root (Magisk/KernelSU/APatch). -->
@@ -34,6 +38,11 @@
         <package android:name="com.topjohnwu.magisk" />
         <package android:name="me.weishu.kernelsu" />
         <package android:name="me.bmax.apatch" />
+        <!-- Termux: deteccion de la app y del servicio RUN_COMMAND. -->
+        <package android:name="com.termux" />
+        <intent>
+            <action android:name="com.termux.RUN_COMMAND" />
+        </intent>
         <!-- Para que el agente pueda abrir el navegador y cualquier app
              instalada. Sin esto, Android 11+ los oculta (filtrado de
              visibilidad) y no se pueden ni localizar ni arrancar. -->

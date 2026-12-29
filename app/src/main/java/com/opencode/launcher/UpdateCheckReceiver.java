@@ -17,6 +17,10 @@ public class UpdateCheckReceiver extends BroadcastReceiver {
         final PendingResult pr = goAsync();
         new Thread(() -> {
             try {
+                // En modo Termux el opencode y sus updates los gestiona el
+                // proot del usuario, no el runtime empaquetado del APK.
+                // El aviso de nueva version de la app si se comprueba.
+                if (!LocalRuntime.termuxMode(ctx)) {
                 // Binario opencode: avisar solo si nadie lo hizo ya para esta version.
                 try {
                     boolean local = LocalRuntime.available(ctx);
@@ -48,6 +52,7 @@ public class UpdateCheckReceiver extends BroadcastReceiver {
                         if (nm != null) nm.cancel(ServerWatch.NID_OC);
                     }
                 } catch (Exception ignored) {
+                }
                 }
                 // Launcher: avisar si el release trae APK mas nuevo que esta version.
                 try {

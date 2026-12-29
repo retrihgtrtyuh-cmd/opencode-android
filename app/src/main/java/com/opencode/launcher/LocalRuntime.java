@@ -36,6 +36,8 @@ public final class LocalRuntime {
     private static final Object LOCK = new Object();
     private static final String PREF = "app";
     private static final String PREF_NATIVE = "native_runtime_enabled";
+    private static final String PREF_TERMUX = "termux_mode";
+    private static final String PREF_TERMUX_SCRIPT = "termux_script_path";
     private static final String PREF_PROJECTS = "projects";
     private static final String PREF_PROJECT_DIRS = "dirs";
     /** Carpeta visible en el almacenamiento compartido para los proyectos. */
@@ -180,8 +182,64 @@ public final class LocalRuntime {
                 && new File(nd, "libandroid-shmem.so").isFile();
     }
 
-    public static boolean available(Context ctx) {
+    /** Binarios del runtime incluido en el APK (nativo o proot propio). */
+    public static boolean bundledAvailable(Context ctx) {
         return nativeAvailable(ctx) || prootAvailable(ctx);
+    }
+
+    /**
+     * Modo Termux: el servidor opencode ya existe dentro de un proot de
+     * Termux y esta app solo lo arranca con RUN_COMMAND y se conecta a el.
+     * En este modo nunca se lanza libopencode2_bin.so del APK.
+     */
+    public static boolean termuxMode(Context ctx) {
+        try {
+            return ctx.getApplicationContext()
+                    .getSharedPreferences(PREF, Context.MODE_PRIVATE)
+                    .getBoolean(PREF_TERMUX, false);
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    public static void setTermuxMode(Context ctx, boolean enabled) {
+        ctx.getApplicationContext().getSharedPreferences(PREF, Context.MODE_PRIVATE)
+                .edit().putBoolean(PREF_TERMUX, enabled).apply();
+    }
+
+    /** Ruta absoluta del script dentro del espacio de Termux. */
+    public static String termuxScriptPath(Context ctx) {
+        String path = null;
+        try {
+            path = ctx.getApplicationContext()
+                    .getSharedPreferences(PREF, Context.MODE_PRIVATE)
+                    .getString(PREF_TERMUX_SCRIPT, null);
+        } catch (Exception ignored) {
+        }
+        if (path == null || path.trim().isEmpty()) {
+            path = TermuxBridge.DEFAULT_SCRIPT;
+        } else {
+            path = path.trim();
+            if (path.startsWith("~/")) {
+                path = TermuxBridge.TERMUX_HOME + path.substring(1);
+            } else if (path.startsWith("$HOME/")) {
+                path = TermuxBridge.TERMUX_HOME + path.substring(5);
+            }
+        }
+        return path;
+    }
+
+    public static void setTermuxScriptPath(Context ctx, String path) {
+        ctx.getApplicationContext().getSharedPreferences(PREF, Context.MODE_PRIVATE)
+                .edit().putString(PREF_TERMUX_SCRIPT, path == null ? "" : path.trim()).apply();
+    }
+
+    /**
+     * true si hay un servidor local gestionable por la app: el runtime del
+     * APK o el modo Termux (chat-first en ambos casos).
+     */
+    public static boolean available(Context ctx) {
+        return termuxMode(ctx) || bundledAvailable(ctx);
     }
 
     /** Interruptor de seguridad: true usa el servidor nativo; si falla, proot. */
@@ -222,10 +280,20 @@ public final class LocalRuntime {
 
     public static boolean start(Context ctx, int port) throws IOException {
         synchronized (LOCK) {
+            Context app = ctx.getApplicationContext();
+            if (termuxMode(app)) {
+                // Modo Termux: nunca arrancar libopencode2_bin.so del APK.
+                if (process != null && process.isAlive()) stopCurrent();
+                boolean ok = TermuxBridge.ensureStarted(app, port, serverPassword(app));
+                if (!ok) {
+                    throw new IOException(TermuxBridge.hint(app, TermuxBridge.PROBLEM_NOT_STARTED));
+                }
+                Log.i(TAG, "servidor Termux listo en 127.0.0.1:" + port);
+                return true;
+            }
             if (process != null && process.isAlive()) {
                 return true;
             }
-            Context app = ctx.getApplicationContext();
             if (nativeEnabled(app) && nativeAvailable(app)) {
                 try {
                     if (startNative(app, port)) {

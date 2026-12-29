@@ -229,6 +229,11 @@ public class MainActivity extends AppCompatActivity {
     private boolean rootGrantPending = false;
     /** Dialogo de Opciones abierto, para reflejar el root al volver de Magisk. */
     private androidx.appcompat.app.AlertDialog optionsDialog;
+    /** Ayuda del modo Termux (allow-external-apps + permiso RUN_COMMAND). */
+    private androidx.appcompat.app.AlertDialog termuxHelpDialog;
+    private static final int REQ_TERMUX_RUN_COMMAND = 4210;
+    /** El dialogo de ayuda de Termux ya se mostro en este arranque. */
+    private boolean termuxHelpShown = false;
     /** Evita abrir dos selectores de version si se toca dos veces seguidas. */
     private boolean runtimePickerBusy = false;
     private ActivityResultLauncher<Intent> lockLauncher;
@@ -467,7 +472,8 @@ public class MainActivity extends AppCompatActivity {
         // La caja de herramientas viaja dentro del APK: se instala sola, sin
         // que el usuario tenga que hacer nada (no depende de los permisos ni
         // de que arranque el servidor).
-        if (LocalRuntime.available(this) && !LocalToolbox.complete(this)) {
+        if (!LocalRuntime.termuxMode(this) && LocalRuntime.available(this)
+                && !LocalToolbox.complete(this)) {
             ToolboxService.installBundled(this);
         }
         pendingShare = parseShareIntent(getIntent());
@@ -829,7 +835,8 @@ public class MainActivity extends AppCompatActivity {
                             : "Avisos denegados: no sonara al terminar el agente.");
                     // Encadenado: primero el aviso de notificaciones, despues el
                     // salto a Ajustes para el permiso de archivos.
-                    if (LocalRuntime.available(this) && !hasAllFilesAccess()) {
+                    if (!LocalRuntime.termuxMode(this) && LocalRuntime.available(this)
+                            && !hasAllFilesAccess()) {
                         askAllFilesAccess();
                     }
                 });
@@ -911,7 +918,8 @@ public class MainActivity extends AppCompatActivity {
         // ya, sin esperar: el hilo principal se ocupa en un par de segundos.
         // Si el aviso de notificaciones sigue en pantalla, el salto a Ajustes
         // espera a que el usuario conteste (si no, se pisan los dos dialogos).
-        if (LocalRuntime.available(this) && !hasAllFilesAccess()
+        if (!LocalRuntime.termuxMode(this) && LocalRuntime.available(this)
+                && !hasAllFilesAccess()
                 && !getSharedPreferences("app", MODE_PRIVATE).getBoolean("files_perm_asked", false)) {
             getSharedPreferences("app", MODE_PRIVATE).edit().putBoolean("files_perm_asked", true).apply();
             if (!notifDialogPending()) askAllFilesAccess();
@@ -1117,7 +1125,8 @@ public class MainActivity extends AppCompatActivity {
         // Runtime local: si el servidor no esta, se levanta solo al abrir la app
         // y se entra al chat en cuanto responde.
         if (LocalRuntime.available(this) && pendingShare == null && !serverOpen && !starting
-                && !isPortOpen() && hasAllFilesAccess()) {
+                && !isPortOpen()
+                && (LocalRuntime.termuxMode(this) || hasAllFilesAccess())) {
             autoOpenIfRunning();
         }
     }
@@ -1162,17 +1171,157 @@ public class MainActivity extends AppCompatActivity {
     /** Lleva al permiso de overlay DE TERMUX (sesiones visibles por intent).
      *  OJO: Termux sideloaded trae "ajustes restringidos" y el overlay no se deja
      *  activar hasta liberarlo en su info (menu tres puntos). Se guia en orden. */
-    /** Lleva a la info de ESTA app para activar "Run commands in Termux environment". */
+    /** Lleva a la info de ESTA app para activar "Ejecutar comandos en Termux". */
     private void openAppInfo() {
         try {
             Intent i = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
                     Uri.parse("package:" + getPackageName()));
             startActivity(i);
-            snack(T("Activa el permiso y vuelve", "Enable the permission and come back"));
-            log("Activa: Permisos > Run commands in Termux environment. Luego vuelve y pulsa el boton grande.");
+            snack(T("Activa el permiso RUN_COMMAND y vuelve",
+                    "Enable the RUN_COMMAND permission and come back"));
+            log("Activa: Permisos > Ejecutar comandos en Termux (RUN_COMMAND). "
+                    + "Luego vuelve y pulsa Reintentar.");
         } catch (Exception e) {
-            log("Abre manual: Ajustes > Apps > OpenCode Android > Permisos.");
+            log("Abre manual: Ajustes > Apps > OpenCode Android > Permisos "
+                    + "(Ejecutar comandos en Termux).");
+            snack(T("Abre Ajustes > Apps > OpenCode > Permisos",
+                    "Open Settings > Apps > OpenCode > Permissions"));
         }
+    }
+
+    /** Ayuda clara del modo Termux: allow-external-apps, permiso RUN_COMMAND
+     *  de Android y script ejecutable. */
+    private void showTermuxHelp(String problem) {
+        if (isFinishing() || isDestroyed()) return;
+        String script = LocalRuntime.termuxScriptPath(this);
+        String msg = T(
+                "Para que OpenCode arranque el servidor en tu proot de Termux:\n\n"
+                        + "1) En Termux, ~/.termux/termux.properties debe tener:\n"
+                        + "   allow-external-apps = true\n"
+                        + "   Luego ejecuta: termux-reload-settings\n\n"
+                        + "2) En Android: Ajustes > Apps > OpenCode > Permisos > "
+                        + "\"Ejecutar comandos en Termux\" "
+                        + "(com.termux.permission.RUN_COMMAND).\n\n"
+                        + "3) El script debe existir y ser ejecutable:\n   "
+                        + script + "\n   chmod +x " + script + "\n\n"
+                        + "El servidor no se lanza hasta que estos 3 puntos esten listos.",
+                "To let OpenCode start the server in your Termux proot:\n\n"
+                        + "1) In Termux, ~/.termux/termux.properties must contain:\n"
+                        + "   allow-external-apps = true\n"
+                        + "   Then run: termux-reload-settings\n\n"
+                        + "2) In Android: Settings > Apps > OpenCode > Permissions > "
+                        + "\"Run commands in Termux environment\" "
+                        + "(com.termux.permission.RUN_COMMAND).\n\n"
+                        + "3) The script must exist and be executable:\n   "
+                        + script + "\n   chmod +x " + script + "\n\n"
+                        + "The server is not launched until these 3 points are ready.");
+        String detail = TermuxBridge.hint(this, problem);
+        termuxHelpDialog = new com.google.android.material.dialog.MaterialAlertDialogBuilder(this)
+                .setTitle(T("Modo Termux", "Termux mode"))
+                .setMessage(msg + "\n\n" + detail)
+                .setPositiveButton(T("Abrir ajustes", "Open settings"),
+                        (d, w) -> openAppInfo())
+                .setNeutralButton(T("Abrir Termux", "Open Termux"), (d, w) -> openTermuxApp())
+                .setNegativeButton(T("Cerrar", "Close"), null)
+                .show();
+    }
+
+    private void openTermuxApp() {
+        try {
+            Intent i = getPackageManager().getLaunchIntentForPackage(TermuxBridge.PKG);
+            if (i != null) {
+                i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                startActivity(i);
+            } else {
+                snack(T("Termux no está instalado", "Termux is not installed"));
+            }
+        } catch (Exception e) {
+            snack(T("Abre Termux a mano", "Open Termux manually"));
+        }
+    }
+
+    /** Selector de modo del servidor: Local (APK) o Termux (proot). */
+    private void showServerModePicker(Runnable refresh) {
+        boolean termux = LocalRuntime.termuxMode(this);
+        String[] labels = {
+                T("Local (APK)", "Local (APK)"),
+                T("Termux (proot, autostart)", "Termux (proot, autostart)")
+        };
+        new com.google.android.material.dialog.MaterialAlertDialogBuilder(this)
+                .setTitle(T("Modo del servidor", "Server mode"))
+                .setSingleChoiceItems(labels, termux ? 1 : 0, (d, which) -> {
+                    d.dismiss();
+                    boolean wantTermux = which == 1;
+                    if (wantTermux == termux) return;
+                    if (wantTermux && !TermuxBridge.installed(this)) {
+                        snack(T("Termux no está instalado",
+                                "Termux is not installed"));
+                        showTermuxHelp(TermuxBridge.PROBLEM_MISSING);
+                        return;
+                    }
+                    // Al cambiar de motor hay que parar el servidor anterior
+                    // antes de cambiar la preferencia (si no, el stop se
+                    // enviaria al motor nuevo y el puerto quedaria ocupado).
+                    if (wantTermux) {
+                        LocalRuntime.stop();
+                        LocalServerService.stop(this);
+                    } else {
+                        TermuxBridge.stop(this, PORT);
+                    }
+                    LocalRuntime.setTermuxMode(this, wantTermux);
+                    termuxHelpShown = false;
+                    snack(wantTermux
+                            ? T("Modo Termux activado", "Termux mode enabled")
+                            : T("Modo local activado", "Local mode enabled"));
+                    refresh.run();
+                    restartServer();
+                    if (wantTermux) {
+                        String problem = TermuxBridge.preflightProblem(this);
+                        if (problem != null) {
+                            termuxHelpShown = true;
+                            showTermuxHelp(problem);
+                        }
+                    }
+                })
+                .setNegativeButton(T("Cancelar", "Cancel"), null)
+                .show();
+    }
+
+    /** Edita la ruta del script de arranque dentro de Termux. */
+    private void editTermuxScriptPath(Runnable refresh) {
+        EditText et = new EditText(this);
+        et.setSingleLine(true);
+        et.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
+        et.setText(LocalRuntime.termuxScriptPath(this));
+        int pad = dp(20);
+        android.widget.FrameLayout wrap = new android.widget.FrameLayout(this);
+        wrap.setPadding(pad, dp(8), pad, 0);
+        wrap.addView(et);
+        new com.google.android.material.dialog.MaterialAlertDialogBuilder(this)
+                .setTitle(T("Script de Termux", "Termux script"))
+                .setMessage(T(
+                        "Ruta absoluta o ~/ dentro de Termux. Debe terminar en un archivo "
+                                + "ejecutable (chmod +x).",
+                        "Absolute path or ~/ inside Termux. It must point to an executable "
+                                + "file (chmod +x)."))
+                .setView(wrap)
+                .setPositiveButton(T("Guardar", "Save"), (d, w) -> {
+                    String value = et.getText() == null ? "" : et.getText().toString().trim();
+                    LocalRuntime.setTermuxScriptPath(this, value);
+                    termuxHelpShown = false;
+                    snack(T("Ruta guardada", "Path saved"));
+                    refresh.run();
+                })
+                .setNegativeButton(T("Cancelar", "Cancel"), null)
+                .show();
+    }
+
+    private String termuxScriptDisplay() {
+        String p = LocalRuntime.termuxScriptPath(this);
+        if (p.startsWith(TermuxBridge.TERMUX_HOME + "/")) {
+            return "~" + p.substring(TermuxBridge.TERMUX_HOME.length());
+        }
+        return p;
     }
 
     /** Permiso externo con UNA linea corta (solo si el automatico dice "sin permiso"). */
@@ -1217,6 +1366,10 @@ public class MainActivity extends AppCompatActivity {
     }
     private String stopRuntime() {
         LocalServerService.stop(this);
+        if (LocalRuntime.termuxMode(this)) {
+            TermuxBridge.stop(this, PORT);
+            return T("parada de Termux enviada", "Termux stop sent");
+        }
         LocalRuntime.stop();
         return "runtime local detenido";
     }
@@ -1432,16 +1585,21 @@ public class MainActivity extends AppCompatActivity {
             splashProgressFill.setLayoutParams(lp);
         }
         if (splashProgressLabel != null) splashProgressLabel.setText("0%");
+        final boolean termuxMode = LocalRuntime.termuxMode(this);
         new Thread(() -> {
             StringBuilder t = new StringBuilder();
             try {
-                if (!LocalToolbox.complete(this)) {
+                if (!termuxMode && !LocalToolbox.complete(this)) {
                     setSplashStatus(T("Instalando herramientas...", "Installing tools..."));
                 } else {
-                    t.append(T("0) runtime local (proot)...\n", "0) local runtime (proot)...\n"));
+                    t.append(termuxMode
+                            ? T("0) servidor Termux (proot)...\n", "0) Termux server (proot)...\n")
+                            : T("0) runtime local (proot)...\n", "0) local runtime (proot)...\n"));
                     runOnUiThread(() -> {
                         splashProgress(5);
-                        setSplashStatus(T("Arrancando servidor...", "Starting server..."));
+                        setSplashStatus(termuxMode
+                                ? T("Arrancando servidor en Termux...", "Starting server in Termux...")
+                                : T("Arrancando servidor...", "Starting server..."));
                     });
                 }
                 LocalServerService.start(this);
@@ -1450,7 +1608,7 @@ public class MainActivity extends AppCompatActivity {
                 // servidor para que el sandbox vea el PATH nuevo.
                 t.append(T("Servicio lanzado; esperando el puerto ", "Service started; waiting for port "))
                         .append(PORT).append("...\n");
-                boolean open = waitForPort(120000);
+                boolean open = waitForPort(termuxMode ? 55000 : 120000);
                 if (open) {
                     runOnUiThread(() -> splashProgress(60));
                 }
@@ -1458,7 +1616,7 @@ public class MainActivity extends AppCompatActivity {
                 if (open) {
                     t.append(T("Puerto abierto; esperando el primer HTTP 200...\n",
                             "Port open; waiting for the first HTTP 200...\n"));
-                    httpOk = waitForHttp(45000);
+                    httpOk = waitForHttp(termuxMode ? 15000 : 45000);
                     if (httpOk) {
                         runOnUiThread(() -> splashProgress(100));
                     }
@@ -1476,7 +1634,9 @@ public class MainActivity extends AppCompatActivity {
                     txtStatus.setText(done ? T("Servidor abierto", "Server open")
                             : T("Servidor sigue cerrado", "Server still closed"));
                     log(transcript + (done
-                            ? T("OK: runtime local en ", "OK: local runtime at ") + URL
+                            ? (termuxMode
+                                    ? T("OK: servidor Termux en ", "OK: Termux server at ")
+                                    : T("OK: runtime local en ", "OK: local runtime at ")) + URL
                             : T("FALLO: revisa logcat con etiqueta OpenCodeLocal",
                                     "FAILED: check logcat tag OpenCodeLocal")));
                     if (done) {
@@ -1488,8 +1648,15 @@ public class MainActivity extends AppCompatActivity {
                     } else {
                         // Si no arranco, el splash muestra Reintentar y la
                         // app reintenta sola; el panel ya no existe en Next.
-                        startupFailed(T("No arranco. Reintentando...",
-                                "Did not start. Retrying..."));
+                        if (termuxMode && !termuxHelpShown) {
+                            termuxHelpShown = true;
+                            showTermuxHelp(TermuxBridge.PROBLEM_NOT_STARTED);
+                        }
+                        startupFailed(termuxMode
+                                ? T("Termux no arranco. Reintentando...",
+                                        "Termux did not start. Retrying...")
+                                : T("No arranco. Reintentando...",
+                                        "Did not start. Retrying..."));
                     }
                     snack(done ? T("Servidor abierto", "Server open")
                             : T("No arranco: mira el registro", "Did not start: check the log"));
@@ -1515,11 +1682,21 @@ public class MainActivity extends AppCompatActivity {
                     starting = false;
                     refreshActionButtons();
                     setDot(false);
-                    txtStatus.setText(T("Runtime local fallo", "Local runtime failed"));
+                    txtStatus.setText(termuxMode
+                            ? T("Servidor Termux fallo", "Termux server failed")
+                            : T("Runtime local fallo", "Local runtime failed"));
                     log(t.toString() + "ERROR: " + e + "\nRevisa logcat con etiqueta OpenCodeLocal.");
-                    snack(T("Runtime local fallo, mira el registro", "Local runtime failed, check the log"));
-                    startupFailed(T("Runtime local fallo. Reintentando...",
-                            "Local runtime failed. Retrying..."));
+                    snack(termuxMode
+                            ? T("Termux fallo, mira el registro", "Termux failed, check the log")
+                            : T("Runtime local fallo, mira el registro", "Local runtime failed, check the log"));
+                    if (termuxMode && !termuxHelpShown) {
+                        termuxHelpShown = true;
+                        showTermuxHelp(TermuxBridge.PROBLEM_NOT_STARTED);
+                    }
+                    startupFailed(termuxMode
+                            ? T("Termux fallo. Reintentando...", "Termux failed. Retrying...")
+                            : T("Runtime local fallo. Reintentando...",
+                                    "Local runtime failed. Retrying..."));
                 });
             }
         }).start();
@@ -1540,9 +1717,26 @@ public class MainActivity extends AppCompatActivity {
             snack(msg);
             return;
         }
+        final boolean termux = LocalRuntime.termuxMode(this);
+        if (termux) {
+            // Termux: el servidor vive en el proot del usuario. Aqui solo se
+            // comprueba que Termux y el permiso RUN_COMMAND esten listos.
+            String problem = TermuxBridge.preflightProblem(this);
+            if (problem != null) {
+                setBusy(false);
+                if (!termuxHelpShown) {
+                    termuxHelpShown = true;
+                    showTermuxHelp(problem);
+                }
+                startupFailed(TermuxBridge.hint(this, problem));
+                return;
+            }
+        }
         // El runtime local necesita leer/escribir archivos del movil: sin el
         // permiso de archivos se pide ahora y el arranque sigue al volver.
-        if (!hasAllFilesAccess()) {
+        // En modo Termux el script corre dentro de Termux y no necesita
+        // MANAGE_EXTERNAL_STORAGE en esta app.
+        if (!termux && !hasAllFilesAccess()) {
             pendingStartAfterPerms = true;
             if (filesPermTried) {
                 // Ya se pidio en esta sesion: se avisa y se reintenta solo.
@@ -3069,12 +3263,12 @@ public class MainActivity extends AppCompatActivity {
             return;
         }
         setSplashStatus(message);
-        if (!splashDone && splashRetry != null && LocalToolbox.complete(this)) {
+        if (!splashDone && splashRetry != null && toolboxReady()) {
             splashRetry.setVisibility(View.VISIBLE);
         } else if (retryAttempt == 0) {
             snack(message);
         }
-        if (LocalToolbox.complete(this)) {
+        if (toolboxReady()) {
             scheduleStartupRetry();
         }
     }
@@ -3087,7 +3281,11 @@ public class MainActivity extends AppCompatActivity {
         pendingRetry = () -> {
             pendingRetry = null;
             if (isFinishing() || serverOpen || starting) return;
-            if (!hasAllFilesAccess()) {
+            if (LocalRuntime.termuxMode(this)) {
+                // Si falta permiso/Termux/script, no insistir solos: al volver
+                // de Ajustes onResume relanza el arranque.
+                if (TermuxBridge.preflightProblem(this) != null) return;
+            } else if (!hasAllFilesAccess()) {
                 startupFailed(T("Falta 'todos los archivos' para arrancar el agente",
                         "All files access is needed to start the agent"));
                 return;
@@ -3116,10 +3314,13 @@ public class MainActivity extends AppCompatActivity {
             if (serverOpen || starting) return;
             starting = true;
             new Handler(Looper.getMainLooper()).post(() -> {
-                if (!LocalToolbox.complete(this)) {
+                boolean termux = LocalRuntime.termuxMode(this);
+                if (!termux && !LocalToolbox.complete(this)) {
                     setSplashStatus(T("Instalando herramientas...", "Installing tools..."));
                 } else {
-                    setSplashStatus(T("Arrancando servidor...", "Starting server..."));
+                    setSplashStatus(termux
+                            ? T("Arrancando servidor en Termux...", "Starting server in Termux...")
+                            : T("Arrancando servidor...", "Starting server..."));
                 }
                 startServerSequence();
             });
@@ -3380,6 +3581,7 @@ public class MainActivity extends AppCompatActivity {
      * Se llama al arrancar el runtime, al volver a la app y desde el menu.
      */
     private void maybeStartWarp() {
+        if (LocalRuntime.termuxMode(this)) return;
         if (!serverOpen) return;
         if (!WarpClient.enabled(this)) return;
         if (WarpClient.running() || WarpClient.busy()) return;
@@ -3473,6 +3675,14 @@ public class MainActivity extends AppCompatActivity {
             @Override
             public void run() {
                 if (isFinishing() || isDestroyed()) return;
+                if (LocalRuntime.termuxMode(MainActivity.this)) {
+                    // Termux no usa el toolbox del APK: solo se refresca el
+                    // estado del puerto y el aviso de version de la app.
+                    if (splashToolboxHint != null) splashToolboxHint.setVisibility(View.GONE);
+                    checkStatus(false);
+                    checkLauncherUpdate(false);
+                    return;
+                }
                 boolean complete = LocalToolbox.complete(MainActivity.this);
                 if (!complete) {
                     String problem = toolboxProblem();
@@ -3516,7 +3726,7 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void checkStatus(boolean verbose) {
-        if (!LocalToolbox.complete(this)) {
+        if (!toolboxReady()) {
             final String problem = toolboxProblem();
             if (problem != null) {
                 runOnUiThread(() -> {
@@ -3567,6 +3777,9 @@ public class MainActivity extends AppCompatActivity {
     /** Aviso de update: compara instalada vs ultima de GitHub (cache 24h).
      *  Con runtime empaquetado el binario externo se instala en files/runtime. */
     private void checkForUpdate(boolean verbose) {
+        // En modo Termux las actualizaciones de opencode se gestionan dentro
+        // del proot del usuario, no con el runtime empaquetado del APK.
+        if (LocalRuntime.termuxMode(this)) return;
         if (!LocalToolbox.complete(this)) return; // no notificar hasta que las herramientas esten listas
         final boolean local = LocalRuntime.available(this);
         final String activeVer = LocalRuntime.activeVersion(this);
@@ -3764,7 +3977,15 @@ public class MainActivity extends AppCompatActivity {
                 BufferedReader r = new BufferedReader(
                         new InputStreamReader(sock.getInputStream()));
                 String status = r.readLine();
-                if (status != null && status.contains("200")) return true;
+                boolean ok = status != null && status.contains("200");
+                // Modo Termux: un servidor vivo con otra contrasena responde
+                // 401; para el arranque/health-check cuenta como servidor
+                // levantado (el WebView usara la contrasena de la app).
+                if (!ok && status != null && status.contains("401")
+                        && LocalRuntime.termuxMode(this)) {
+                    ok = true;
+                }
+                if (ok) return true;
             } catch (Exception ignored) {
             }
             try {
@@ -3884,6 +4105,7 @@ public class MainActivity extends AppCompatActivity {
      */
     private void showControlsMenu(View anchor) {
         android.widget.PopupMenu menu = new android.widget.PopupMenu(this, anchor);
+        final boolean termuxMode = LocalRuntime.termuxMode(this);
         if (!chatOnly()) {
             // El panel inicial solo existe en la linea con Termux.
             menu.getMenu().add(0, 0, 0, serverOpen ? T("Servidor abierto", "Server open")
@@ -3895,7 +4117,7 @@ public class MainActivity extends AppCompatActivity {
         menu.getMenu().add(0, 3, 3, T("Reiniciar servidor", "Restart server")).setIcon(android.R.drawable.ic_popup_sync);
         menu.getMenu().add(0, 4, 4, T("Detener servidor", "Stop server")).setIcon(android.R.drawable.ic_menu_close_clear_cancel);
         if (!BuildConfig.V2_LAB) {
-            if (updatePending && updateInstallable)
+            if (!termuxMode && updatePending && updateInstallable)
                 menu.getMenu().add(0, 5, 5, T("Actualizar opencode ", "Update opencode ")
                         + updInstalled + " -> " + updLatest).setIcon(android.R.drawable.ic_menu_upload);
             if (appUpdatePending)
@@ -3906,15 +4128,17 @@ public class MainActivity extends AppCompatActivity {
                 menu.getMenu().add(0, 11, 5, T("Buscar actualizacion de la app", "Check app update"))
                         .setIcon(android.R.drawable.ic_popup_sync);
         }
-        menu.getMenu().add(0, 14, 6, T("Usar WARP propio", "Use built-in WARP"))
-                .setCheckable(true)
-                .setChecked(WarpClient.enabled(this))
-                .setIcon(android.R.drawable.ic_menu_compass);
-        menu.getMenu().add(0, 15, 6, T("Cambiar IP de WARP", "Change WARP IP"))
-                .setIcon(android.R.drawable.ic_menu_mylocation);
-        menu.getMenu().add(0, 17, 6, T("Elegir versin de OpenCode",
-                "Choose OpenCode version"))
-                .setIcon(android.R.drawable.ic_menu_sort_by_size);
+        if (!termuxMode) {
+            menu.getMenu().add(0, 14, 6, T("Usar WARP propio", "Use built-in WARP"))
+                    .setCheckable(true)
+                    .setChecked(WarpClient.enabled(this))
+                    .setIcon(android.R.drawable.ic_menu_compass);
+            menu.getMenu().add(0, 15, 6, T("Cambiar IP de WARP", "Change WARP IP"))
+                    .setIcon(android.R.drawable.ic_menu_mylocation);
+            menu.getMenu().add(0, 17, 6, T("Elegir versin de OpenCode",
+                    "Choose OpenCode version"))
+                    .setIcon(android.R.drawable.ic_menu_sort_by_size);
+        }
         menu.getMenu().add(0, 7, 7, T("Opciones", "Options")).setIcon(android.R.drawable.ic_menu_preferences);
         menu.getMenu().add(0, 9, 9, T("Reportar problema", "Report problem")).setIcon(android.R.drawable.ic_menu_send);
         menu.setOnMenuItemClickListener(item -> {
@@ -4012,8 +4236,9 @@ public class MainActivity extends AppCompatActivity {
      *  tocar el valor la cambia. Todo apagado por defecto: no gasta nada. */
     private void showOptionsDialog() {
         android.content.SharedPreferences up = getSharedPreferences("app", MODE_PRIVATE);
-        updatePending = up.getBoolean("upd_pending", false);
-        updateInstallable = BuildConfig.V2 || !LocalRuntime.available(this);
+        final boolean termuxMode = LocalRuntime.termuxMode(this);
+        updatePending = !termuxMode && up.getBoolean("upd_pending", false);
+        updateInstallable = !termuxMode && (BuildConfig.V2 || !LocalRuntime.available(this));
         updInstalled = up.getString("upd_installed", "");
         updLatest = up.getString("upd_latest", "");
         android.widget.LinearLayout root = new android.widget.LinearLayout(this);
@@ -4028,6 +4253,38 @@ public class MainActivity extends AppCompatActivity {
             if (dlg[0] != null) dlg[0].dismiss();
             showOptionsDialog();
         };
+        addOptionRow(root,
+                T("Modo del servidor", "Server mode"),
+                T("Local: usa el servidor incluido en la app. Termux (proot, autostart): "
+                        + "usa el opencode instalado en tu proot de Termux, lo arranca "
+                        + "con RUN_COMMAND y se conecta a 127.0.0.1; no lanza el binario del APK.",
+                        "Local: uses the server bundled in the app. Termux (proot, autostart): "
+                                + "uses the opencode installed in your Termux proot, starts it "
+                                + "with RUN_COMMAND and connects to 127.0.0.1; never runs the APK binary."),
+                termuxMode ? T("Termux (proot, autostart)", "Termux (proot, autostart)")
+                        : T("Local (APK)", "Local (APK)"),
+                () -> showServerModePicker(refresh));
+        if (termuxMode) {
+            addOptionRow(root,
+                    T("Script de Termux", "Termux script"),
+                    T("Script ejecutable que arranca/para el servidor dentro de tu proot. "
+                            + "Por defecto ~/.termux/tasker/start-opencode-server.sh",
+                            "Executable script that starts/stops the server inside your proot. "
+                                    + "Default ~/.termux/tasker/start-opencode-server.sh"),
+                    termuxScriptDisplay(),
+                    () -> editTermuxScriptPath(refresh));
+            addOptionRow(root,
+                    T("Ayuda de Termux", "Termux help"),
+                    T("Requisitos: allow-external-apps=true en Termux, permiso RUN_COMMAND "
+                            + "de Android y el script con chmod +x.",
+                            "Requirements: allow-external-apps=true in Termux, Android RUN_COMMAND "
+                                    + "permission and the script with chmod +x."),
+                    T("Ver requisitos", "Show requirements"),
+                    () -> {
+                        termuxHelpShown = true;
+                        showTermuxHelp(TermuxBridge.preflightProblem(this));
+                    });
+        }
         addOptionRow(root,
                 T("Arrancar al encender", "Start on boot"),
                 T("Al encender el mvil arranca el servidor solo, sin abrir la app."
@@ -4130,6 +4387,7 @@ public class MainActivity extends AppCompatActivity {
                         });
                     }, "su-request").start();
                 });
+        if (!termuxMode) {
         addOptionRow(root,
                 T("Motor del servidor", "Server engine"),
                 T("Nativo: el servidor corre sin proot, mas rapido. Los comandos que"
@@ -4154,6 +4412,7 @@ public class MainActivity extends AppCompatActivity {
                     refresh.run();
                     restartServer();
                 });
+        }
         addOptionRow(root,
                 T("Bloqueo de app", "App lock"),
                 T("Pide el desbloqueo del mvil (PIN, patrn, huella) una vez al entrar al chat."
@@ -4658,7 +4917,7 @@ private void refreshUpdateBtn() {
      *  GitHub en cada entrada (minimo 60 s entre intentos por la API). */
     private void checkLauncherUpdate(boolean verbose) {
         if (BuildConfig.V2_LAB) return;
-        if (!LocalToolbox.complete(this)) return; // no notificar hasta que las herramientas esten listas
+        if (!toolboxReady()) return; // no notificar hasta que las herramientas esten listas
         android.content.SharedPreferences p = getSharedPreferences("app", MODE_PRIVATE);
         String cTag = p.getString("appupd_tag", "");
         String cUrl = p.getString("appupd_url", "");
@@ -4878,6 +5137,12 @@ private void refreshAppUpdateBtn() {
     /** Linea Next: el agente va embebido y la app es solo el chat (sin panel). */
     private boolean chatOnly() {
         return LocalRuntime.available(this);
+    }
+
+    /** En modo Termux las herramientas las gestiona el proot del usuario:
+     *  no hace falta instalar la caja de herramientas del APK. */
+    private boolean toolboxReady() {
+        return LocalRuntime.termuxMode(this) || LocalToolbox.complete(this);
     }
 
     private void setFullscreen(boolean full) {

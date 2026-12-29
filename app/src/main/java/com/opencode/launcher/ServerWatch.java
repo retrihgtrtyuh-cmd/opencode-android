@@ -82,6 +82,16 @@ public class ServerWatch {
     /** Arranca el servidor sin UI (boot o vigia) con el runtime embebido. */
     public static String startHeadless(Context ctx) {
         if (!LocalRuntime.available(ctx)) return "sin-runtime";
+        if (LocalRuntime.termuxMode(ctx)) {
+            String problem = TermuxBridge.preflightProblem(ctx);
+            if (problem != null) return "termux-no-listo:" + problem;
+            try {
+                LocalServerService.start(ctx);
+                return "termux";
+            } catch (Exception e) {
+                return "termux-fallo:" + e.getMessage();
+            }
+        }
         try {
             LocalServerService.start(ctx);
             return "local";

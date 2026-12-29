@@ -40,11 +40,56 @@ public class LocalServerService extends Service {
     public int onStartCommand(Intent intent, int flags, int startId) {
         if (intent != null && ACTION_STOP.equals(intent.getAction())) {
             AgentEventWatcher.stop();
-            LocalRuntime.stop();
-            ToolboxServer.stop();
+            if (LocalRuntime.termuxMode(this)) {
+                TermuxBridge.stop(this, BuildConfig.SERVER_PORT);
+            } else {
+                LocalRuntime.stop();
+                ToolboxServer.stop();
+            }
             stopForeground(true);
             stopSelf();
             return START_NOT_STICKY;
+        }
+        if (LocalRuntime.termuxMode(this)) {
+            // Modo Termux: el servidor vive en el proot de Termux. Este
+            // servicio solo mantiene el aviso en primer plano, envia
+            // RUN_COMMAND y espera a que el puerto responda. No se instala
+            // ni se arranca nada del runtime empaquetado en el APK.
+            startForeground(NID, notification());
+            new Thread(() -> {
+                try {
+                    boolean ok = LocalRuntime.start(getApplicationContext(), BuildConfig.SERVER_PORT);
+                    if (ok && BuildConfig.V2) {
+                        AgentEventWatcher.start(getApplicationContext(), BuildConfig.SERVER_PORT);
+                    }
+                    if (!ok) {
+                        Log.w("OpenCodeLocal", "servidor Termux sin respuesta");
+                        stopForeground(true);
+                        stopSelf();
+                    }
+                } catch (Exception e) {
+                    Log.w("OpenCodeLocal", "no se pudo arrancar el servidor Termux: " + e, e);
+                    new Handler(Looper.getMainLooper()).post(() -> {
+                        NotificationManager nm =
+                                (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+                        if (nm != null) {
+                            nm.notify(NID, new NotificationCompat.Builder(this, CHANNEL)
+                                    .setSmallIcon(android.R.drawable.stat_notify_error)
+                                    .setContentTitle(ServerWatch.t(this,
+                                            "Termux no arrancó OpenCode",
+                                            "Termux did not start OpenCode"))
+                                    .setContentText(String.valueOf(e.getMessage()))
+                                    .setStyle(new NotificationCompat.BigTextStyle()
+                                            .bigText(String.valueOf(e.getMessage())))
+                                    .setAutoCancel(true)
+                                    .build());
+                        }
+                        stopForeground(true);
+                        stopSelf();
+                    });
+                }
+            }, "termux-runtime-start").start();
+            return START_STICKY;
         }
         // La caja de herramientas viaja dentro del APK: se instala sola la
         // primera vez, sin que el usuario tenga que hacer nada.
@@ -141,8 +186,10 @@ public class LocalServerService extends Service {
     @Override
     public void onDestroy() {
         AgentEventWatcher.stop();
-        LocalRuntime.stop();
-        ToolboxServer.stop();
+        if (!LocalRuntime.termuxMode(this)) {
+            LocalRuntime.stop();
+            ToolboxServer.stop();
+        }
         super.onDestroy();
     }
 
@@ -170,10 +217,17 @@ public class LocalServerService extends Service {
         Intent stop = new Intent(this, LocalServerService.class).setAction(ACTION_STOP);
         PendingIntent stopPi = PendingIntent.getService(this, 1, stop, fl);
 
+        boolean termux = LocalRuntime.termuxMode(this);
         return new NotificationCompat.Builder(this, CHANNEL)
                 .setSmallIcon(R.drawable.ic_stat_opencode)
-                .setContentTitle(ServerWatch.t(this, "OpenCode local", "OpenCode local"))
-                .setContentText(ServerWatch.t(this, "Servidor en 127.0.0.1:", "Server on 127.0.0.1:") + BuildConfig.SERVER_PORT)
+                .setContentTitle(termux
+                        ? ServerWatch.t(this, "OpenCode (Termux)", "OpenCode (Termux)")
+                        : ServerWatch.t(this, "OpenCode local", "OpenCode local"))
+                .setContentText((termux
+                        ? ServerWatch.t(this, "Servidor Termux en 127.0.0.1:",
+                                "Termux server on 127.0.0.1:")
+                        : ServerWatch.t(this, "Servidor en 127.0.0.1:", "Server on 127.0.0.1:"))
+                        + BuildConfig.SERVER_PORT)
                 .setContentIntent(pi)
                 .setOngoing(true)
                 .addAction(0, ServerWatch.t(this, "Detener", "Stop"), stopPi)
