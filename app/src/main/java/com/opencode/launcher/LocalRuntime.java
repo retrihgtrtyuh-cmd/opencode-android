@@ -83,6 +83,7 @@ public final class LocalRuntime {
     }
 
     private static void ensureSdcardMountLocked(Context ctx) {
+        if (termuxMode(ctx)) return;
         File dir = new File(homeDir(ctx), "sdcard");
         String path = dir.getAbsolutePath();
         String q = "'" + path.replace("'", "'\\''") + "'";
@@ -194,9 +195,16 @@ public final class LocalRuntime {
      */
     public static boolean termuxMode(Context ctx) {
         try {
-            return ctx.getApplicationContext()
-                    .getSharedPreferences(PREF, Context.MODE_PRIVATE)
-                    .getBoolean(PREF_TERMUX, false);
+            Context app = ctx.getApplicationContext();
+            SharedPreferences sp = app.getSharedPreferences(PREF, Context.MODE_PRIVATE);
+            if (sp.contains(PREF_TERMUX)) {
+                return sp.getBoolean(PREF_TERMUX, true);
+            }
+            // Instalacion nueva (o actualizacion sin eleccion guardada): si
+            // Termux esta instalado, se usa su proot automaticamente y nunca
+            // se arranca el runtime empaquetado en el APK. Si el usuario elige
+            // "Local (APK)" en Opciones, queda guardado como false.
+            return TermuxBridge.installed(app);
         } catch (Exception e) {
             return false;
         }

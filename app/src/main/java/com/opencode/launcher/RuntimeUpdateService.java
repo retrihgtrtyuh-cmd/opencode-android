@@ -52,6 +52,12 @@ public class RuntimeUpdateService extends Service {
             stopSelf();
             return START_NOT_STICKY;
         }
+        if (LocalRuntime.termuxMode(this)) {
+            // El runtime empaquetado no se actualiza/revierta en modo Termux.
+            Log.i(TAG, "actualizacion del runtime omitida en modo Termux");
+            stopSelf();
+            return START_NOT_STICKY;
+        }
         requestedVersion = intent.getStringExtra(EXTRA_VERSION);
         if (requestedVersion == null) requestedVersion = "";
         if (running) return START_NOT_STICKY;

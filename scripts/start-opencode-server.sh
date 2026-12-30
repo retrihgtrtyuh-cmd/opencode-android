@@ -169,9 +169,19 @@ expand_home() {
         "~"/*) printf '%s/%s\n' "$HOME" "${1#\~/}" ;;
         "~") printf '%s\n' "$HOME" ;;
         '$HOME'/*) printf '%s/%s\n' "$HOME" "${1#\$HOME/}" ;;
+        '$PREFIX'/*) printf '%s/%s\n' "$PREFIX" "${1#\$PREFIX/}" ;;
         /*) printf '%s\n' "$1" ;;
         *) printf '%s/%s\n' "$HOME" "$1" ;;
     esac
+}
+
+looks_like_rootfs() {
+    [ -d "$1" ] || return 1
+    local d h
+    d="$(cd "$1" 2>/dev/null && pwd -P)" || return 1
+    h="$(cd "$HOME" 2>/dev/null && pwd -P)" || h="$HOME"
+    [ "$d" = "$h" ] && return 1
+    [ -d "$d/etc" ] || [ -d "$d/usr" ] || [ -d "$d/bin" ] || [ -d "$d/root" ]
 }
 
 shortcut_proot_lines() {
@@ -198,7 +208,7 @@ detect_rootfs() {
     local rf line name
     if [ -n "${OPENCODE_PROOT_ROOTFS:-}" ]; then
         rf="$(expand_home "$OPENCODE_PROOT_ROOTFS")"
-        if [ -d "$rf" ]; then printf '%s\n' "$rf"; return 0; fi
+        if looks_like_rootfs "$rf"; then printf '%s\n' "$rf"; return 0; fi
     fi
     while IFS= read -r line; do
         [ -n "$line" ] || continue
@@ -206,19 +216,28 @@ detect_rootfs() {
             's/.*(--rootfs[= ]|-r[= ])([^ ]+).*/\2/p' | head -n1 | tr -d "\"'")"
         if [ -n "$rf" ]; then
             rf="$(expand_home "$rf")"
-            if [ -d "$rf" ]; then printf '%s\n' "$rf"; return 0; fi
+            # --rootfs=. solo es valido si se resuelve dentro del propio
+            # contenedor; expand_home lo convertiria en $HOME y no es un rootfs.
+            if looks_like_rootfs "$rf"; then printf '%s\n' "$rf"; return 0; fi
         fi
         name="$(printf '%s\n' "$line" | sed -nE \
             's/.*proot-distro[[:space:]]+login[[:space:]]+([^[:space:]]+).*/\1/p' \
             | head -n1 | tr -d "\"'")"
         if [ -n "$name" ]; then
-            rf="$PREFIX/var/lib/proot-distro/installed-rootfs/$name"
-            if [ -d "$rf" ]; then printf '%s\n' "$rf"; return 0; fi
+            for rf in "$PREFIX/var/lib/proot-distro/installed-rootfs/$name" \
+                    "$PREFIX/var/lib/proot-distro/containers/$name/rootfs"; do
+                if looks_like_rootfs "$rf"; then printf '%s\n' "$rf"; return 0; fi
+            done
         fi
     done < <(shortcut_proot_lines)
 
     for rf in "$PREFIX"/var/lib/proot-distro/installed-rootfs/*; do
-        if [ -d "$rf/etc" ] || [ -d "$rf/usr" ]; then
+        if looks_like_rootfs "$rf"; then
+            printf '%s\n' "$rf"; return 0
+        fi
+    done
+    for rf in "$PREFIX"/var/lib/proot-distro/containers/*/rootfs; do
+        if looks_like_rootfs "$rf"; then
             printf '%s\n' "$rf"; return 0
         fi
     done
@@ -226,14 +245,15 @@ detect_rootfs() {
             "$HOME/rootfs" "$HOME/proot" "$HOME/.proot" "$HOME/ubuntu-fs" \
             "$HOME/debian-fs" "$HOME/alpine-fs" "$HOME/linuxdistro" \
             "$HOME/.local/share/proot" "$HOME/ubuntu24" "$HOME/kali-arm64"; do
-        if [ -d "$rf/etc" ] || [ -d "$rf/usr" ]; then
+        if looks_like_rootfs "$rf"; then
             printf '%s\n' "$rf"; return 0
         fi
     done
     for osrel in "$HOME"/*/etc/os-release "$HOME"/*/*/etc/os-release; do
         if [ -f "$osrel" ]; then
-            dirname "$(dirname "$osrel")"
-            return 0
+            local d
+            d="$(dirname "$(dirname "$osrel")")"
+            if looks_like_rootfs "$d"; then printf '%s\n' "$d"; return 0; fi
         fi
     done
     return 1
@@ -278,6 +298,24 @@ done < <(shortcut_proot_lines)
 add_bind "/dev:/dev"
 add_bind "/proc:/proc"
 add_bind "/sys:/sys"
+add_bind "/dev/urandom:/dev/random"
+# proot-distro usa sysdata para /proc y /sys que Android no deja leer tal cual.
+CONTAINER_DIR="$(dirname "$(detect_rootfs || echo /nonexistent/rootfs)")"
+if [ -d "$CONTAINER_DIR/sysdata" ]; then
+    add_bind "$CONTAINER_DIR/sysdata/sys_empty:/sys/fs/selinux"
+    add_bind "$CONTAINER_DIR/sysdata/loadavg:/proc/loadavg"
+    add_bind "$CONTAINER_DIR/sysdata/stat:/proc/stat"
+    add_bind "$CONTAINER_DIR/sysdata/uptime:/proc/uptime"
+    add_bind "$CONTAINER_DIR/sysdata/version:/proc/version"
+    add_bind "$CONTAINER_DIR/sysdata/vmstat:/proc/vmstat"
+    add_bind "$CONTAINER_DIR/sysdata/sysctl_entry_cap_last_cap:/proc/sys/kernel/cap_last_cap"
+    add_bind "$CONTAINER_DIR/sysdata/sysctl_inotify_max_user_watches:/proc/sys/fs/inotify/max_user_watches"
+    add_bind "$CONTAINER_DIR/sysdata/sysctl_kernel_overflowuid:/proc/sys/kernel/overflowuid"
+    add_bind "$CONTAINER_DIR/sysdata/sysctl_kernel_overflowgid:/proc/sys/kernel/overflowgid"
+fi
+if [ -d "$CONTAINER_DIR/shm" ]; then
+    add_bind "$CONTAINER_DIR/shm:/dev/shm"
+fi
 if [ -d /storage/emulated/0 ]; then
     add_bind "/storage/emulated/0:/sdcard"
     add_bind "/storage/emulated/0/no-code-project:/projects"
@@ -363,10 +401,17 @@ if [ -z "$PASS" ]; then
 fi
 PROOT_PATH_PREFIX="${PROOT_HOME%/}"
 
-declare -a PROOT_ARGS=("--link2symlink" "-0" "-r" "$ROOTFS" "-w" "$PROOT_HOME")
+declare -a PROOT_ARGS=(
+    "--kill-on-exit"
+    "--link2symlink"
+    "--sysvipc"
+    "--change-id=0:0"
+    "--rootfs=$ROOTFS"
+    "--cwd=$PROOT_HOME"
+)
 for spec in "${BINDS[@]:-}"; do
     [ -n "$spec" ] || continue
-    PROOT_ARGS+=("-b" "$spec")
+    PROOT_ARGS+=("--bind=$spec")
 done
 
 declare -a RUN_ENV=(
@@ -417,6 +462,7 @@ echo $$ > "/tmp/opencode-server-'"$PORT"'.pid";
 exec "$OCBIN" serve --hostname 127.0.0.1 --port '"$PORT"' --print-logs --log-level info'
 
 : > "$LOG" 2>/dev/null || true
+rm -f "$HOST_PIDFILE" "$INNER_PIDFILE" 2>/dev/null || true
 log "arrancando opencode serve en 127.0.0.1:$PORT (log: $LOG)"
 # Mantiene vivo Termux mientras corre el servidor (igual que el script manual).
 if command -v termux-wake-lock >/dev/null 2>&1; then

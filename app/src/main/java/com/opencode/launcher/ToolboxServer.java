@@ -36,6 +36,13 @@ public final class ToolboxServer {
     }
 
     public static synchronized void start(Context ctx) {
+        if (LocalRuntime.termuxMode(ctx)) {
+            // En modo Termux la caja de herramientas es la del proot del
+            // usuario; el servidor auxiliar 4200 del APK no debe existir.
+            stop();
+            Log.i(TAG, "toolbox server omitido en modo Termux");
+            return;
+        }
         if (socket != null) return;
         appContext = ctx.getApplicationContext();
         try {

@@ -158,6 +158,7 @@ public class MainActivity extends AppCompatActivity {
     private TextView splashProgressLabel;
     private TextView splashToolboxHint;
     private MaterialButton splashRetry;
+    private MaterialButton splashSettings;
     private Runnable pendingRetry;
     private int retryAttempt = 0;
     private String toolboxProblemLogged = "";
@@ -388,6 +389,8 @@ public class MainActivity extends AppCompatActivity {
         splashToolboxHint = findViewById(R.id.splashToolboxHint);
         splashRetry = findViewById(R.id.splashRetry);
         splashRetry.setOnClickListener(v -> retryStartupNow());
+        splashSettings = findViewById(R.id.splashSettings);
+        splashSettings.setOnClickListener(v -> openAppInfo());
         splashStart = SystemClock.uptimeMillis();
         boxContent.setAlpha(0f);
         boxContent.setTranslationY(24f);
@@ -1173,6 +1176,9 @@ public class MainActivity extends AppCompatActivity {
      *  activar hasta liberarlo en su info (menu tres puntos). Se guia en orden. */
     /** Lleva a la info de ESTA app para activar "Ejecutar comandos en Termux". */
     private void openAppInfo() {
+        if (termuxHelpDialog != null && termuxHelpDialog.isShowing()) {
+            termuxHelpDialog.dismiss();
+        }
         try {
             Intent i = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
                     Uri.parse("package:" + getPackageName()));
@@ -1579,6 +1585,7 @@ public class MainActivity extends AppCompatActivity {
         // Nueva pasada: la barra vuelve a cero y solo puede avanzar. El
         // toolbox sigue en segundo plano y no debe hacerla retroceder.
         splashProgressPct = 0;
+        if (splashSettings != null) splashSettings.setVisibility(View.GONE);
         if (splashProgressFill != null) {
             android.view.ViewGroup.LayoutParams lp = splashProgressFill.getLayoutParams();
             lp.width = 0;
@@ -1653,8 +1660,7 @@ public class MainActivity extends AppCompatActivity {
                             showTermuxHelp(TermuxBridge.PROBLEM_NOT_STARTED);
                         }
                         startupFailed(termuxMode
-                                ? T("Termux no arranco. Reintentando...",
-                                        "Termux did not start. Retrying...")
+                                ? TermuxBridge.hint(this, TermuxBridge.PROBLEM_NOT_STARTED)
                                 : T("No arranco. Reintentando...",
                                         "Did not start. Retrying..."));
                     }
@@ -1694,7 +1700,7 @@ public class MainActivity extends AppCompatActivity {
                         showTermuxHelp(TermuxBridge.PROBLEM_NOT_STARTED);
                     }
                     startupFailed(termuxMode
-                            ? T("Termux fallo. Reintentando...", "Termux failed. Retrying...")
+                            ? TermuxBridge.hint(this, TermuxBridge.PROBLEM_NOT_STARTED)
                             : T("Runtime local fallo. Reintentando...",
                                     "Local runtime failed. Retrying..."));
                 });
@@ -1724,6 +1730,7 @@ public class MainActivity extends AppCompatActivity {
             String problem = TermuxBridge.preflightProblem(this);
             if (problem != null) {
                 setBusy(false);
+                if (splashSettings != null) splashSettings.setVisibility(View.VISIBLE);
                 if (!termuxHelpShown) {
                     termuxHelpShown = true;
                     showTermuxHelp(problem);
@@ -3258,6 +3265,11 @@ public class MainActivity extends AppCompatActivity {
     private void startupFailed(String message) {
         starting = false;
         setBusy(false);
+        // En modo Termux un fallo siempre deja visible el acceso directo a
+        // Ajustes de la app (permiso RUN_COMMAND / volver a Termux).
+        if (!splashDone && LocalRuntime.termuxMode(this) && splashSettings != null) {
+            splashSettings.setVisibility(View.VISIBLE);
+        }
         if (!chatOnly()) {
             hideSplash();
             return;
@@ -3275,17 +3287,19 @@ public class MainActivity extends AppCompatActivity {
 
     private void scheduleStartupRetry() {
         if (!chatOnly() || pendingRetry != null || isFinishing()) return;
+        if (LocalRuntime.termuxMode(this)) {
+            // Termux: tras un fallo se queda el error visible con los botones
+            // Reintentar / Abrir ajustes. No se reenvia RUN_COMMAND en bucle;
+            // al volver de Termux/Ajustes onResume lo relanza solo.
+            return;
+        }
         int[] delays = {3000, 5000, 10000, 20000, 30000};
         int idx = Math.min(retryAttempt, delays.length - 1);
         retryAttempt++;
         pendingRetry = () -> {
             pendingRetry = null;
             if (isFinishing() || serverOpen || starting) return;
-            if (LocalRuntime.termuxMode(this)) {
-                // Si falta permiso/Termux/script, no insistir solos: al volver
-                // de Ajustes onResume relanza el arranque.
-                if (TermuxBridge.preflightProblem(this) != null) return;
-            } else if (!hasAllFilesAccess()) {
+            if (!hasAllFilesAccess()) {
                 startupFailed(T("Falta 'todos los archivos' para arrancar el agente",
                         "All files access is needed to start the agent"));
                 return;
@@ -3304,6 +3318,7 @@ public class MainActivity extends AppCompatActivity {
         }
         retryAttempt = 0;
         if (splashRetry != null) splashRetry.setVisibility(View.GONE);
+        if (splashSettings != null) splashSettings.setVisibility(View.GONE);
         setSplashStatus(T("Reintentando...", "Retrying..."));
         startServerSequence();
     }
@@ -3512,6 +3527,7 @@ public class MainActivity extends AppCompatActivity {
         setLangText(R.id.txtLog, T("Listo. Pulsa Iniciar y abrir.", "Ready. Press Start and open."));
         setLangText(R.id.txtStatus, T("Servidor ?", "Server ?"));
         setLangText(R.id.splashRetry, T("Reintentar", "Retry"));
+        setLangText(R.id.splashSettings, T("Abrir ajustes", "Open settings"));
         refreshUpdateBtn();
         // Renombra el canal del agente al idioma actual sin esperar a que
         // llegue un aviso (createNotificationChannel actualiza el existente).

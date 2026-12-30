@@ -48,6 +48,7 @@ public class ToolboxService extends Service {
      * El servicio se arranca en primer plano porque puede tardar minutos.
      */
     public static boolean install(Context ctx, List<String> packages) {
+        if (LocalRuntime.termuxMode(ctx)) return false;
         synchronized (ToolboxService.class) {
             if (running) return false;
             running = true;
@@ -75,6 +76,7 @@ public class ToolboxService extends Service {
 
     /** Instala los paquetes que ya vienen dentro del APK (sin red). */
     public static boolean installBundled(Context ctx) {
+        if (LocalRuntime.termuxMode(ctx)) return false;
         synchronized (ToolboxService.class) {
             if (running) return false;
             running = true;
@@ -131,6 +133,12 @@ public class ToolboxService extends Service {
         }
         final boolean bundled = ACTION_BUNDLED.equals(intent.getAction());
         if (!bundled && !ACTION_INSTALL.equals(intent.getAction())) {
+            stopSelf();
+            return START_NOT_STICKY;
+        }
+        if (LocalRuntime.termuxMode(this)) {
+            running = false;
+            CLAIMED.set(false);
             stopSelf();
             return START_NOT_STICKY;
         }
@@ -226,6 +234,7 @@ public class ToolboxService extends Service {
             new java.util.concurrent.atomic.AtomicBoolean(false);
 
     static void selfTest(Context ctx) {
+        if (LocalRuntime.termuxMode(ctx)) return;
         if (!SELFTEST_RUNNING.compareAndSet(false, true)) return;
         String[] cmds = {
                 "echo PATH=$PATH",
